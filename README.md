@@ -13,7 +13,7 @@ Specifikacija: [docs/Sidro_v3_specifikacija.md](docs/Sidro_v3_specifikacija.md)
 
 ## Pokretanje na Windowsu (bez instalacije alata)
 
-1. Na GitHub repozitoriju otvori tab **Actions** → zadnji uspješan **Sidro CI & Windows Build** → preuzmi artifact **`Sidro-v3-win-x64.zip`**.
+1. Preuzmi **`Sidro-v3-win-x64.zip`** sa stranice **Releases** (`v3-latest`).
 2. Raspakuj ZIP u željeni folder (npr. `C:\Sidro`).
 3. Pokreni **`Sidro.Tray.exe`**.
 
@@ -21,7 +21,16 @@ Sidro se pojavljuje u donjem desnom uglu (system tray) i prikazuje malu **Sidro 
 - **`Ctrl+Alt+Space`** — brzi unos bilo gdje u Windowsu (`Enter` snima, `Esc` zatvara).
 - **Prevuci mail iz Outlooka ili PDF** na **Sidro · Spusti** zonu (drži `Shift` za privatni unos).
 - **Dvoklik na ikonu ili Drop-zonu** — otvara puni Sidro interfejs u browseru bez kucanja lozinke.
-- **Nadzirani folder** (`Dokumenti\Sidro Inbox`) — svaki `.eml`, `.msg` ili `.pdf` snimljen u taj folder (npr. iz Novog Outlooka ili Gmail opcije *Download message*) automatski ulazi u Sidro.
+- **Desni klik na Drop-zonu ili tray ikonu → Izlaz iz Sidra** — potpuno gasi aplikaciju.
+- **Nadzirani folder** (`Dokumenti\Sidro Inbox`) — svaki `.eml`, `.msg` ili `.pdf` snimljen u taj folder automatski ulazi u Sidro.
+
+### Gmail / Outlook Web jednim klikom (`sidro-ext`)
+
+Ekstenzija je već uključena u raspakovanom folderu (`C:\Sidro\sidro-ext`):
+1. U Chrome-u otvori `chrome://extensions` (ili u Edge-u `edge://extensions`) i uključi **Developer mode**.
+2. Klikni **Load unpacked** i izaberi folder **`C:\Sidro\sidro-ext`**.
+3. U Sidru otvori **Postavke → Generiši ključ ekstenzije → Kopiraj**, klikni Sidro ikonu u browseru i zalijepi ključ (jednokratno).
+4. Od tada u bilo kojem otvorenom Gmail mailu klikni Sidro ikonu (ili **`Alt+Shift+S`**) i mail sa prilozima odmah ulazi u Sidro.
 
 ## Tokeni u brzom unosu
 

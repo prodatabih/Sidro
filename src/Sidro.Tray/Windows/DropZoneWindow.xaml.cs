@@ -9,6 +9,10 @@ public partial class DropZoneWindow : Window
 {
     private readonly Func<List<DroppedPayload>, bool, Task> _onDropFiles;
     private readonly Action _onOpenApp;
+    private readonly Action _onQuickCapture;
+    private readonly Action _onOpenWatchedFolder;
+    private readonly Action _onHideDropZone;
+    private readonly Action _onExitApp;
 
     private static readonly SolidColorBrush IdleBg = new(System.Windows.Media.Color.FromArgb(0xF5, 0xFF, 0xFF, 0xFF));
     private static readonly SolidColorBrush IdleBorder = new(System.Windows.Media.Color.FromRgb(0xCB, 0xD5, 0xE1));
@@ -17,16 +21,32 @@ public partial class DropZoneWindow : Window
     private static readonly SolidColorBrush PrivateBg = new(System.Windows.Media.Color.FromRgb(0xFE, 0xF2, 0xF2));
     private static readonly SolidColorBrush PrivateBorder = new(System.Windows.Media.Color.FromRgb(0xDC, 0x26, 0x26));
 
-    public DropZoneWindow(Func<List<DroppedPayload>, bool, Task> onDropFiles, Action onOpenApp)
+    public DropZoneWindow(
+        Func<List<DroppedPayload>, bool, Task> onDropFiles,
+        Action onOpenApp,
+        Action onQuickCapture,
+        Action onOpenWatchedFolder,
+        Action onHideDropZone,
+        Action onExitApp)
     {
         InitializeComponent();
         _onDropFiles = onDropFiles;
         _onOpenApp = onOpenApp;
+        _onQuickCapture = onQuickCapture;
+        _onOpenWatchedFolder = onOpenWatchedFolder;
+        _onHideDropZone = onHideDropZone;
+        _onExitApp = onExitApp;
 
         var workArea = SystemParameters.WorkArea;
         Left = workArea.Right - Width - 18;
         Top = workArea.Bottom - Height - 18;
     }
+
+    private void MenuOpen_Click(object sender, RoutedEventArgs e) => _onOpenApp();
+    private void MenuQuickCapture_Click(object sender, RoutedEventArgs e) => _onQuickCapture();
+    private void MenuWatchedFolder_Click(object sender, RoutedEventArgs e) => _onOpenWatchedFolder();
+    private void MenuHideDropZone_Click(object sender, RoutedEventArgs e) => _onHideDropZone();
+    private void MenuExit_Click(object sender, RoutedEventArgs e) => _onExitApp();
 
     private void Window_DragEnter(object sender, System.Windows.DragEventArgs e)
     {

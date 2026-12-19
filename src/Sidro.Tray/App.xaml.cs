@@ -72,7 +72,17 @@ public partial class App : System.Windows.Application
 
             _toast = new ToastWindow();
             _quickCapture = new QuickCaptureWindow(HandleQuickCaptureAsync, HandleDropPayloadsAsync);
-            _dropZone = new DropZoneWindow(HandleDropPayloadsAsync, OpenWebUi);
+            _dropZone = new DropZoneWindow(
+                HandleDropPayloadsAsync,
+                OpenWebUi,
+                () => _quickCapture?.OpenCentered(),
+                OpenWatchedFolder,
+                () =>
+                {
+                    _dropZone?.Hide();
+                    if (_dropZoneMenuItem != null) _dropZoneMenuItem.Checked = false;
+                },
+                () => Shutdown());
 
             InitializeTrayIcon();
             InitializeHotkey();

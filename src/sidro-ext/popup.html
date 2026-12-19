@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="bs">
+<head>
+  <meta charset="UTF-8" />
+  <title>Sidro</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      width: 310px;
+      margin: 0;
+      padding: 16px;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      font-size: 13.5px;
+      color: #111827;
+      background: #ffffff;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 14px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 700;
+      font-size: 15px;
+    }
+    .mark {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      background: #0f766e;
+      color: #fff;
+      display: grid;
+      place-items: center;
+      font-size: 13px;
+    }
+    .link-btn {
+      background: none;
+      border: none;
+      color: #6b7280;
+      font-size: 12px;
+      cursor: pointer;
+      padding: 2px 4px;
+    }
+    .link-btn:hover { color: #111827; text-decoration: underline; }
+    .btn {
+      width: 100%;
+      padding: 10px 14px;
+      border: none;
+      border-radius: 8px;
+      background: #0f766e;
+      color: #ffffff;
+      font-weight: 600;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    .btn:hover { background: #0d635d; }
+    .btn:disabled { opacity: 0.6; cursor: wait; }
+    .check-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 10px 0 12px;
+      font-size: 12.5px;
+      color: #4b5563;
+      cursor: pointer;
+    }
+    .field-label {
+      display: block;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: #6b7280;
+      margin-bottom: 4px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    input[type="text"], input[type="password"] {
+      width: 100%;
+      padding: 8px 10px;
+      border: 1px solid #cbd5e1;
+      border-radius: 7px;
+      font-size: 13px;
+      margin-bottom: 10px;
+      outline: none;
+    }
+    input:focus { border-color: #0f766e; }
+    .hint {
+      font-size: 12px;
+      color: #6b7280;
+      line-height: 1.45;
+      margin: 0 0 12px;
+    }
+    .status {
+      margin-top: 12px;
+      padding: 9px 11px;
+      border-radius: 7px;
+      font-size: 12.5px;
+      display: none;
+    }
+    .status.ok { display: block; background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; }
+    .status.err { display: block; background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; }
+    .shortcut {
+      margin-top: 10px;
+      text-align: center;
+      font-size: 11.5px;
+      color: #9ca3af;
+    }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="brand">
+      <div class="mark">⚓</div>
+      <span>Sidro</span>
+    </div>
+    <button id="btn-settings" class="link-btn hidden" type="button">Ključ</button>
+  </div>
+
+  <!-- Main capture view -->
+  <div id="view-capture" class="hidden">
+    <button id="btn-send" class="btn" type="button">Pošalji ovaj mail u Sidro</button>
+    <label class="check-row">
+      <input id="chk-private" type="checkbox" />
+      <span>Privatno (sakrij od AI-ja)</span>
+    </label>
+    <div class="shortcut">Prečica u Gmailu: <code>Alt+Shift+S</code></div>
+  </div>
+
+  <!-- Pairing view -->
+  <div id="view-pair" class="hidden">
+    <p class="hint">
+      Jednokratno povezivanje: u Sidru otvori <strong>Postavke</strong> → klikni
+      <strong>Generiši ključ ekstenzije</strong> → <strong>Kopiraj</strong> i zalijepi ovdje:
+    </p>
+    <label class="field-label" for="input-key">Ključ ekstenzije</label>
+    <input id="input-key" type="password" placeholder="sidro_ext_..." />
+    <button id="btn-pair" class="btn" type="button">Poveži sa Sidrom</button>
+  </div>
+
+  <div id="status" class="status"></div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

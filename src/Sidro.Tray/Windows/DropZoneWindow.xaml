@@ -23,7 +23,17 @@
             BorderBrush="#CBD5E1"
             BorderThickness="1.2"
             Cursor="Hand"
-            ToolTip="Prevuci mail iz Outlooka ili PDF ovdje (drži Shift za privatno). Dvoklik otvara Sidro.">
+            ToolTip="Prevuci mail iz Outlooka ili PDF ovdje (drži Shift za privatno). Dvoklik otvara Sidro. Desni klik za meni i izlaz.">
+        <Border.ContextMenu>
+            <ContextMenu>
+                <MenuItem Header="Otvori Sidro" FontWeight="SemiBold" Click="MenuOpen_Click"/>
+                <MenuItem Header="Brzi unos (Ctrl+Alt+Space)" Click="MenuQuickCapture_Click"/>
+                <MenuItem Header="Otvori nadzirani folder" Click="MenuWatchedFolder_Click"/>
+                <Separator/>
+                <MenuItem Header="Sakrij Drop-zonu" Click="MenuHideDropZone_Click"/>
+                <MenuItem Header="Izlaz iz Sidra" Click="MenuExit_Click"/>
+            </ContextMenu>
+        </Border.ContextMenu>
         <Border.Effect>
             <DropShadowEffect BlurRadius="10" ShadowDepth="2" Opacity="0.16" Color="#0F172A"/>
         </Border.Effect>
