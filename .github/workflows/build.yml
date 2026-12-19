@@ -1,0 +1,86 @@
+name: Sidro CI & Windows Build
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Build & Test (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build sidro-web
+        working-directory: src/sidro-web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Run .NET tests
+        run: dotnet test tests/Sidro.Tests/Sidro.Tests.csproj -c Release --logger "console;verbosity=normal"
+
+  package-windows:
+    name: Package Windows Portable (win-x64)
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build sidro-web
+        working-directory: src/sidro-web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Publish Sidro.Tray (self-contained win-x64)
+        run: |
+          dotnet publish src/Sidro.Tray/Sidro.Tray.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:PublishReadyToRun=true `
+            -o publish/Sidro
+
+      - name: Bundle Tesseract traineddata (bos, hrv, srp_latn, eng)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path publish/Sidro/tessdata | Out-Null
+          $langs = @("bos", "hrv", "srp_latn", "eng")
+          foreach ($lang in $langs) {
+            $url = "https://github.com/tesseract-ocr/tessdata_fast/raw/main/$lang.traineddata"
+            $out = "publish/Sidro/tessdata/$lang.traineddata"
+            Write-Host "Downloading $lang.traineddata..."
+            Invoke-WebRequest -Uri $url -OutFile $out
+          }
+
+      - name: Create portable ZIP
+        shell: pwsh
+        run: |
+          Compress-Archive -Path publish/Sidro/* -DestinationPath Sidro-v3-win-x64.zip -Force
+
+      - name: Upload Sidro-v3-win-x64.zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sidro-v3-win-x64
+          path: Sidro-v3-win-x64.zip
+          retention-days: 30

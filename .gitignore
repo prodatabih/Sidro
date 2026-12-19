@@ -1,0 +1,33 @@
+# .NET
+bin/
+obj/
+*.user
+*.suo
+*.cache
+TestResults/
+publish/
+artifacts/
+
+# Node / React
+node_modules/
+src/sidro-web/dist/
+src/sidro-web/.vite/
+npm-debug.log*
+
+# Built static assets copied into API wwwroot
+src/Sidro.Api/wwwroot/
+
+# Local SQLite / data / logs
+*.db
+*.db-shm
+*.db-wal
+blobs/
+logs/
+tessdata/*.traineddata
+
+# IDE / OS
+.vs/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

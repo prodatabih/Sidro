@@ -1,0 +1,156 @@
+using Microsoft.Extensions.FileProviders;
+using Serilog;
+using Sidro.Api.Endpoints;
+using Sidro.Api.Security;
+using Sidro.Api.Services;
+using Sidro.Data;
+
+namespace Sidro.Api;
+
+public sealed class SidroHostConfig
+{
+    public string ListenUrl { get; set; } = "http://127.0.0.1:5180";
+    public string? DataDirectory { get; set; }
+    public string? WebRootPath { get; set; }
+    public string? TessdataDirectory { get; set; }
+    public string? FixedLocalApiKey { get; set; }
+    public bool RequireHostValidation { get; set; } = true;
+    public bool EnableWatchedFolder { get; set; } = true;
+    public bool EnableOcrWorker { get; set; } = true;
+}
+
+public static class SidroApiHost
+{
+    public static WebApplication Build(string[] args, SidroHostConfig? hostConfig = null)
+    {
+        hostConfig ??= new SidroHostConfig();
+
+        var builder = WebApplication.CreateBuilder(args);
+
+        var dataDir = hostConfig.DataDirectory
+                      ?? builder.Configuration["Sidro:DataDirectory"]
+                      ?? SidroDataOptions.GetDefaultDataDirectory();
+
+        var dataOptions = new SidroDataOptions
+        {
+            DataDirectory = dataDir,
+            TessdataDirectory = hostConfig.TessdataDirectory
+                                ?? builder.Configuration["Sidro:TessdataDirectory"]
+                                ?? Path.Combine(AppContext.BaseDirectory, "tessdata")
+        };
+
+        var authOptions = new SidroAuthOptions
+        {
+            FixedLocalApiKey = hostConfig.FixedLocalApiKey ?? builder.Configuration["Sidro:LocalApiKey"],
+            RequireHostValidation = hostConfig.RequireHostValidation &&
+                                    !string.Equals(builder.Configuration["Sidro:DisableHostValidation"], "true", StringComparison.OrdinalIgnoreCase)
+        };
+
+        var logDir = Path.Combine(dataDir, "logs");
+        Directory.CreateDirectory(logDir);
+
+        builder.Host.UseSerilog((ctx, lc) => lc
+            .MinimumLevel.Information()
+            .MinimumLevel.Override("Microsoft.AspNetCore", Serilog.Events.LogEventLevel.Warning)
+            .MinimumLevel.Override("Microsoft.EntityFrameworkCore", Serilog.Events.LogEventLevel.Warning)
+            .WriteTo.Console(outputTemplate: "[{Timestamp:HH:mm:ss} {Level:u3}] {Message:lj}{NewLine}{Exception}")
+            .WriteTo.File(Path.Combine(logDir, "sidro-.log"),
+                rollingInterval: RollingInterval.Day,
+                retainedFileCountLimit: 14));
+
+        var listenUrl = builder.Configuration["Sidro:ListenUrl"] ?? hostConfig.ListenUrl;
+        if (!string.IsNullOrWhiteSpace(listenUrl))
+        {
+            builder.WebHost.UseUrls(listenUrl);
+        }
+
+        builder.Services.AddSidroData(dataOptions);
+        builder.Services.AddSingleton(authOptions);
+        builder.Services.AddSingleton(sp => new SidroAuthService(authOptions, dataOptions.DataDirectory));
+        builder.Services.AddSingleton<OcrSignal>();
+        builder.Services.AddSingleton<IOcrEngine, TesseractOcrEngine>();
+        builder.Services.AddScoped<IngestService>();
+
+        if (hostConfig.EnableOcrWorker && !string.Equals(builder.Configuration["Sidro:DisableOcrWorker"], "true", StringComparison.OrdinalIgnoreCase))
+        {
+            builder.Services.AddSingleton<OcrBackgroundService>();
+            builder.Services.AddHostedService(sp => sp.GetRequiredService<OcrBackgroundService>());
+        }
+
+        if (hostConfig.EnableWatchedFolder && !string.Equals(builder.Configuration["Sidro:DisableWatchedFolder"], "true", StringComparison.OrdinalIgnoreCase))
+        {
+            builder.Services.AddHostedService<WatchedFolderService>();
+        }
+
+        builder.Services.AddCors(options =>
+        {
+            options.AddDefaultPolicy(policy =>
+            {
+                policy.SetIsOriginAllowed(origin =>
+                    origin.StartsWith("http://127.0.0.1", StringComparison.OrdinalIgnoreCase) ||
+                    origin.StartsWith("http://localhost", StringComparison.OrdinalIgnoreCase) ||
+                    origin.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase) ||
+                    origin.StartsWith("edge-extension://", StringComparison.OrdinalIgnoreCase))
+                    .AllowAnyHeader()
+                    .AllowAnyMethod()
+                    .AllowCredentials();
+            });
+        });
+
+        var app = builder.Build();
+
+        // Initialize SQLite schema, WAL, FTS5, views, and seeds before serving requests
+        using (var scope = app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<SidroDbContext>();
+            SidroDatabaseInitializer.InitializeAsync(db, dataOptions).GetAwaiter().GetResult();
+
+            var refs = scope.ServiceProvider.GetRequiredService<ReferenceRepository>();
+            var settings = refs.GetSettingsAsync().GetAwaiter().GetResult();
+            if (settings.TryGetValue("ext_token_hash", out var extHash))
+            {
+                var auth = app.Services.GetRequiredService<SidroAuthService>();
+                auth.SetExtensionKeyHashHex(extHash);
+            }
+        }
+
+        app.UseCors();
+        app.UseMiddleware<SidroSecurityMiddleware>();
+
+        app.MapSidroApi();
+
+        // Serve static React Web UI if present
+        var webRoot = hostConfig.WebRootPath
+                      ?? Path.Combine(AppContext.BaseDirectory, "wwwroot");
+        if (!Directory.Exists(webRoot))
+        {
+            var contentWwwroot = Path.Combine(app.Environment.ContentRootPath, "wwwroot");
+            if (Directory.Exists(contentWwwroot))
+                webRoot = contentWwwroot;
+        }
+
+        if (Directory.Exists(webRoot))
+        {
+            var fileProvider = new PhysicalFileProvider(webRoot);
+            app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = fileProvider });
+            app.UseStaticFiles(new StaticFileOptions { FileProvider = fileProvider });
+
+            var indexPath = Path.Combine(webRoot, "index.html");
+            if (File.Exists(indexPath))
+            {
+                app.MapFallback(async ctx =>
+                {
+                    if (ctx.Request.Path.StartsWithSegments("/api") || ctx.Request.Path.StartsWithSegments("/mcp"))
+                    {
+                        await SidroSecurityMiddleware.WriteErrorAsync(ctx, StatusCodes.Status404NotFound, "not_found", "Ruta nije pronađena.");
+                        return;
+                    }
+                    ctx.Response.ContentType = "text/html; charset=utf-8";
+                    await ctx.Response.SendFileAsync(indexPath);
+                });
+            }
+        }
+
+        return app;
+    }
+}
