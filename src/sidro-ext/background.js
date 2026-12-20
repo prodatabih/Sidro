@@ -207,21 +207,24 @@ async function captureFromActiveTab(isPrivate = false) {
     const totalAtt = body?.item?.attachments?.length ?? attAdded;
     const isDup = Boolean(body?.duplicate);
     const isRestored = Boolean(body?.restored);
+    const attWord = totalAtt === 1 ? 'prilog' : 'priloga';
+    const attAddedWord = attAdded === 1 ? 'prilog' : 'priloga';
 
     let msg;
     if (isDup && attAdded === 0) {
-      msg = totalAtt > 0 ? `Već postoji u Sidru (${totalAtt} ${totalAtt === 1 ? 'prilog' : 'priloga'}).` : 'Već postoji u Sidru.';
+      msg = totalAtt > 0 ? `Već postoji u Sidru (${totalAtt} ${attWord}).` : 'Već postoji u Sidru (0 priloga).';
     } else if (isDup && attAdded > 0) {
-      msg = `Dodano ${attAdded} ${attAdded === 1 ? 'prilog' : 'priloga'} na postojeći mail`;
+      msg = `Dodano ${attAdded} ${attAddedWord} na postojeći mail`;
     } else if (isRestored) {
-      msg = 'Mail vraćen u Sidro.';
+      msg = totalAtt > 0 ? `Mail vraćen u Sidro (+ ${totalAtt} ${attWord})` : 'Mail vraćen u Sidro (0 priloga)';
     } else {
-      const attPart = totalAtt > 0 ? ` + ${totalAtt} ${totalAtt === 1 ? 'prilog' : 'priloga'}` : '';
+      const attPart = totalAtt > 0 ? ` + ${totalAtt} ${attWord}` : '';
       const privPart = isPrivate ? ' [privatno]' : '';
       msg = `Mail učitan${attPart}${privPart}`;
-      if (usedFallback && totalAtt === 0 && info.debug) {
-        msg += ` (${info.debug})`;
-      }
+    }
+
+    if (totalAtt === 0 && info.debug) {
+      msg += ` [${info.debug}]`;
     }
 
     flashBadge('✓', '#0f766e');

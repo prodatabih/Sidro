@@ -94,9 +94,9 @@ async function sidroExtractCurrentEmailInfo() {
     const attachmentLinks = [];
     const seenAttUrls = new Set();
 
-    const scanAttachmentNodes = (root) => {
+    const scanAttachmentNodes = (root, requireVisible) => {
       const nodes = Array.from(root.querySelectorAll('span.aZo[download_url], [download_url]'))
-        .filter((el) => el.offsetParent !== null);
+        .filter((el) => !requireVisible || el.offsetParent !== null || el.getBoundingClientRect().width > 0);
       for (const node of nodes) {
         const raw = node.getAttribute('download_url') || '';
         const firstColon = raw.indexOf(':');
@@ -113,9 +113,9 @@ async function sidroExtractCurrentEmailInfo() {
       }
     };
 
-    scanAttachmentNodes(messageContainer);
+    scanAttachmentNodes(messageContainer, false);
     if (attachmentLinks.length === 0) {
-      scanAttachmentNodes(document);
+      scanAttachmentNodes(document, true);
     }
 
     // Fallback scan for explicit view=att anchors

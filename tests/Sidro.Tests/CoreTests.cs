@@ -135,4 +135,51 @@ public class CoreTests
         Assert.DoesNotContain("alert", text);
         Assert.DoesNotContain("color:red", text);
     }
+
+    [Fact]
+    public void EmailFileParser_ExtractsInlineAndHeaderlessMultiplePdfsAndSkipsCidLogo()
+    {
+        var pdf1B64 = Convert.ToBase64String(System.Text.Encoding.ASCII.GetBytes("%PDF-1.4\n1\n%%EOF"));
+        var pdf2B64 = Convert.ToBase64String(System.Text.Encoding.ASCII.GetBytes("%PDF-1.4\n2\n%%EOF"));
+        var pngB64 = Convert.ToBase64String(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A });
+
+        var eml = $"""
+            From: Fakture <fakture@firma.ba>
+            To: korisnik@example.com
+            Subject: Elektronska dostava računa za fakturu 1126
+            Date: Thu, 17 Dec 2026 10:15:00 +0100
+            Message-ID: <inv-1126@firma.ba>
+            MIME-Version: 1.0
+            Content-Type: multipart/mixed; boundary="B1"
+
+            --B1
+            Content-Type: text/plain; charset=utf-8
+
+            U prilogu su faktura i specifikacija.
+            --B1
+            Content-Type: image/png; name="logo.png"
+            Content-Disposition: inline; filename="logo.png"
+            Content-ID: <logo@firma.ba>
+            Content-Transfer-Encoding: base64
+
+            {pngB64}
+            --B1
+            Content-Type: application/pdf; name="faktura_1126.pdf"
+            Content-Disposition: inline; filename="faktura_1126.pdf"
+            Content-Transfer-Encoding: base64
+
+            {pdf1B64}
+            --B1
+            Content-Type: application/pdf; name="specifikacija.pdf"
+            Content-Transfer-Encoding: base64
+
+            {pdf2B64}
+            --B1--
+            """;
+
+        var parsed = EmailFileParser.ParseEml(System.Text.Encoding.UTF8.GetBytes(eml));
+        Assert.Equal(2, parsed.Attachments.Count);
+        Assert.Contains(parsed.Attachments, a => a.FileName == "faktura_1126.pdf" && a.MimeType == "application/pdf");
+        Assert.Contains(parsed.Attachments, a => a.FileName == "specifikacija.pdf" && a.MimeType == "application/pdf");
+    }
 }

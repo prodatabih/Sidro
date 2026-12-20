@@ -59,22 +59,56 @@ public static class EmailFileParser
         var messageId = message.MessageId;
 
         var attachments = new List<ParsedAttachment>();
-        foreach (var entity in message.Attachments)
+        var bodyParts = message.BodyParts.ToList();
+        var untitledPdfIndex = 0;
+
+        foreach (var entity in bodyParts)
         {
             if (entity is MimePart part)
             {
-                // Skip inline CID images (signature icons etc.) unless explicitly an attachment disposition
-                var isInlineImage = part.ContentDisposition?.Disposition?.Equals(ContentDisposition.Inline, StringComparison.OrdinalIgnoreCase) == true
-                                    && !string.IsNullOrEmpty(part.ContentId)
-                                    && part.ContentType.MediaType.Equals("image", StringComparison.OrdinalIgnoreCase);
-                if (isInlineImage)
+                var mediaType = part.ContentType?.MediaType ?? string.Empty;
+                var mediaSubtype = part.ContentType?.MediaSubtype ?? string.Empty;
+                var rawName = part.FileName ?? part.ContentType?.Name;
+                var hasFileName = !string.IsNullOrWhiteSpace(rawName);
+                var isExplicitAttachment = part.IsAttachment;
+                var isPdf = string.Equals(mediaType, "application", StringComparison.OrdinalIgnoreCase) &&
+                            string.Equals(mediaSubtype, "pdf", StringComparison.OrdinalIgnoreCase);
+
+                // Skip plain/html email bodies that are not explicit attachments and have no filename
+                var isTextBody = string.Equals(mediaType, "text", StringComparison.OrdinalIgnoreCase) &&
+                                 (string.Equals(mediaSubtype, "plain", StringComparison.OrdinalIgnoreCase) ||
+                                  string.Equals(mediaSubtype, "html", StringComparison.OrdinalIgnoreCase));
+                if (isTextBody && !isExplicitAttachment && !hasFileName)
+                    continue;
+
+                // Skip inline CID images (signature logos/icons) unless explicitly marked as attachment
+                var isInlineCidImage = !isExplicitAttachment
+                                       && part.ContentDisposition?.Disposition?.Equals(ContentDisposition.Inline, StringComparison.OrdinalIgnoreCase) == true
+                                       && !string.IsNullOrEmpty(part.ContentId)
+                                       && string.Equals(mediaType, "image", StringComparison.OrdinalIgnoreCase);
+                if (isInlineCidImage)
+                    continue;
+
+                // Must be an explicit attachment, have a filename/name, or be a PDF/binary document
+                if (!isExplicitAttachment && !hasFileName && !isPdf)
+                    continue;
+
+                if (part.Content == null)
                     continue;
 
                 using var attMs = new MemoryStream();
                 part.Content.DecodeTo(attMs);
                 var bytes = attMs.ToArray();
-                var fileName = SanitizeFileName(part.FileName ?? part.ContentType?.Name ?? "prilog.bin");
+                if (bytes.Length == 0)
+                    continue;
+
+                var fallbackName = isPdf ? $"prilog_{++untitledPdfIndex}.pdf" : "prilog.bin";
+                var fileName = SanitizeFileName(hasFileName ? rawName! : fallbackName);
                 var mimeType = part.ContentType?.MimeType ?? GuessMimeType(fileName);
+                if (string.Equals(mimeType, "application/octet-stream", StringComparison.OrdinalIgnoreCase))
+                {
+                    mimeType = GuessMimeType(fileName);
+                }
 
                 attachments.Add(new ParsedAttachment(fileName, mimeType, bytes));
             }
