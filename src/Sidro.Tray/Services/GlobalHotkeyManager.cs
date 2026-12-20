@@ -3,6 +3,8 @@ using System.Windows.Interop;
 
 namespace Sidro.Tray.Services;
 
+public sealed record HotkeyRegistrationResult(bool Success, string NormalizedHotkey, string? ErrorMessage);
+
 public sealed class GlobalHotkeyManager : IDisposable
 {
     private const int WmHotkey = 0x0312;
@@ -22,6 +24,8 @@ public sealed class GlobalHotkeyManager : IDisposable
 
     private readonly HwndSource _hwndSource;
     private bool _registered;
+    private uint _activeModifiers;
+    private uint _activeVk;
 
     public event Action? HotkeyPressed;
     public string ActiveHotkey { get; private set; } = "Ctrl+Alt+Space";
@@ -38,23 +42,46 @@ public sealed class GlobalHotkeyManager : IDisposable
         _hwndSource.AddHook(WndProc);
     }
 
-    public bool TryRegister(string hotkeySpec)
+    public HotkeyRegistrationResult TryRegister(string hotkeySpec)
     {
+        if (!TryParseHotkey(hotkeySpec, out var modifiers, out var vk, out var normalized))
+        {
+            return new HotkeyRegistrationResult(
+                false,
+                ActiveHotkey,
+                $"Format prečice '{hotkeySpec}' nije podržan. Koristi npr. Ctrl+Alt+S ili Ctrl+Alt+Space.");
+        }
+
+        // Remember previous working binding so we can restore it if the new one is taken
+        var hadPrevious = _registered;
+        var prevModifiers = _activeModifiers;
+        var prevVk = _activeVk;
+        var prevLabel = ActiveHotkey;
+
         Unregister();
 
-        if (!TryParseHotkey(hotkeySpec, out var modifiers, out var vk))
+        if (RegisterHotKey(_hwndSource.Handle, HotkeyId, modifiers | ModNoRepeat, vk))
         {
-            modifiers = ModControl | ModAlt;
-            vk = 0x20; // VK_SPACE
-            hotkeySpec = "Ctrl+Alt+Space";
+            _registered = true;
+            _activeModifiers = modifiers;
+            _activeVk = vk;
+            ActiveHotkey = normalized;
+            return new HotkeyRegistrationResult(true, normalized, null);
         }
 
-        _registered = RegisterHotKey(_hwndSource.Handle, HotkeyId, modifiers | ModNoRepeat, vk);
-        if (_registered)
+        // Restore previous binding so user isn't left without a working hotkey
+        if (hadPrevious && RegisterHotKey(_hwndSource.Handle, HotkeyId, prevModifiers | ModNoRepeat, prevVk))
         {
-            ActiveHotkey = hotkeySpec;
+            _registered = true;
+            _activeModifiers = prevModifiers;
+            _activeVk = prevVk;
+            ActiveHotkey = prevLabel;
         }
-        return _registered;
+
+        return new HotkeyRegistrationResult(
+            false,
+            ActiveHotkey,
+            $"Prečica {normalized} je zauzeta drugim programom u Windowsu. Pokušaj npr. Ctrl+Alt+Q ili Ctrl+Shift+Space.");
     }
 
     public void Unregister()
@@ -76,13 +103,16 @@ public sealed class GlobalHotkeyManager : IDisposable
         return IntPtr.Zero;
     }
 
-    public static bool TryParseHotkey(string? spec, out uint modifiers, out uint vk)
+    public static bool TryParseHotkey(string? spec, out uint modifiers, out uint vk, out string normalized)
     {
         modifiers = 0;
         vk = 0;
+        normalized = string.Empty;
+
         if (string.IsNullOrWhiteSpace(spec))
             return false;
 
+        var keyLabel = string.Empty;
         var parts = spec.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         foreach (var rawPart in parts)
         {
@@ -105,15 +135,18 @@ public sealed class GlobalHotkeyManager : IDisposable
                     break;
                 case "SPACE":
                     vk = 0x20;
+                    keyLabel = "Space";
                     break;
                 default:
-                    if (part.Length == 1 && char.IsLetterOrDigit(part[0]))
+                    if (part.Length == 1 && ((part[0] >= 'A' && part[0] <= 'Z') || (part[0] >= '0' && part[0] <= '9')))
                     {
                         vk = part[0];
+                        keyLabel = part;
                     }
                     else if (part.StartsWith('F') && int.TryParse(part[1..], out var fn) && fn is >= 1 and <= 12)
                     {
                         vk = (uint)(0x70 + (fn - 1));
+                        keyLabel = $"F{fn}";
                     }
                     else
                     {
@@ -123,7 +156,18 @@ public sealed class GlobalHotkeyManager : IDisposable
             }
         }
 
-        return modifiers != 0 && vk != 0;
+        if (modifiers == 0 || vk == 0)
+            return false;
+
+        var normParts = new List<string>(4);
+        if ((modifiers & ModControl) != 0) normParts.Add("Ctrl");
+        if ((modifiers & ModAlt) != 0) normParts.Add("Alt");
+        if ((modifiers & ModShift) != 0) normParts.Add("Shift");
+        if ((modifiers & ModWin) != 0) normParts.Add("Win");
+        normParts.Add(keyLabel);
+        normalized = string.Join('+', normParts);
+
+        return true;
     }
 
     public void Dispose()

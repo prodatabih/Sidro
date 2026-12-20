@@ -31,8 +31,14 @@ public partial class App : System.Windows.Application
     private QuickCaptureWindow? _quickCapture;
     private DropZoneWindow? _dropZone;
     private ToastWindow? _toast;
+    private Forms.ToolStripMenuItem? _captureMenuItem;
     private Forms.ToolStripMenuItem? _dropZoneMenuItem;
     private Forms.ToolStripMenuItem? _autoStartMenuItem;
+
+    private sealed class TrayHotkeyRebindHandler(Func<string, HotkeyApplyResult> applyFunc) : IHotkeyRebindHandler
+    {
+        public HotkeyApplyResult TryApplyHotkey(string requestedHotkey) => applyFunc(requestedHotkey);
+    }
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -64,7 +70,8 @@ public partial class App : System.Windows.Application
                 FixedLocalApiKey = localKey,
                 RequireHostValidation = true,
                 EnableWatchedFolder = true,
-                EnableOcrWorker = true
+                EnableOcrWorker = true,
+                HotkeyRebindHandler = new TrayHotkeyRebindHandler(ApplyHotkeyFromApi)
             };
 
             _webApp = SidroApiHost.Build(e.Args, config);
@@ -88,7 +95,8 @@ public partial class App : System.Windows.Application
             InitializeHotkey();
 
             _dropZone.Show();
-            _toast.ShowMessage("Sidro je spreman (Ctrl+Alt+Space za brzi unos)", 2600);
+            var activeKey = _hotkeyManager?.ActiveHotkey ?? "Ctrl+Alt+Space";
+            _toast.ShowMessage($"Sidro je spreman ({activeKey} za brzi unos)", 2600);
         }
         catch (Exception ex)
         {
@@ -110,9 +118,9 @@ public partial class App : System.Windows.Application
         openItem.Click += (_, _) => OpenWebUi();
         menu.Items.Add(openItem);
 
-        var captureItem = new Forms.ToolStripMenuItem("Brzi unos (Ctrl+Alt+Space)");
-        captureItem.Click += (_, _) => Dispatcher.Invoke(() => _quickCapture?.OpenCentered());
-        menu.Items.Add(captureItem);
+        _captureMenuItem = new Forms.ToolStripMenuItem("Brzi unos (Ctrl+Alt+Space)");
+        _captureMenuItem.Click += (_, _) => Dispatcher.Invoke(() => _quickCapture?.OpenCentered());
+        menu.Items.Add(_captureMenuItem);
 
         menu.Items.Add(new Forms.ToolStripSeparator());
 
@@ -181,14 +189,46 @@ public partial class App : System.Windows.Application
             // Use default hotkey
         }
 
-        if (!_hotkeyManager.TryRegister(hotkeySpec))
+        var reg = _hotkeyManager.TryRegister(hotkeySpec);
+        SyncHotkeyLabels(_hotkeyManager.ActiveHotkey);
+
+        if (!reg.Success)
         {
             _notifyIcon?.ShowBalloonTip(
-                4000,
+                4500,
                 "Sidro — zauzeta prečica",
-                $"Prečica {hotkeySpec} je zauzeta drugim programom. Promijeni je u Postavkama.",
+                reg.ErrorMessage ?? $"Prečica {hotkeySpec} je zauzeta drugim programom. Promijeni je u Postavkama.",
                 Forms.ToolTipIcon.Warning);
         }
+    }
+
+    private HotkeyApplyResult ApplyHotkeyFromApi(string requestedHotkey)
+    {
+        return Dispatcher.Invoke(() =>
+        {
+            if (_hotkeyManager == null)
+            {
+                return new HotkeyApplyResult(true, false, requestedHotkey, "Upravljač prečica još nije spreman.");
+            }
+
+            var reg = _hotkeyManager.TryRegister(requestedHotkey);
+            SyncHotkeyLabels(_hotkeyManager.ActiveHotkey);
+
+            if (reg.Success)
+            {
+                _toast?.ShowMessage($"Aktivna prečica: {reg.NormalizedHotkey}", 1800);
+                return new HotkeyApplyResult(true, true, reg.NormalizedHotkey, null);
+            }
+
+            return new HotkeyApplyResult(true, false, _hotkeyManager.ActiveHotkey, reg.ErrorMessage);
+        });
+    }
+
+    private void SyncHotkeyLabels(string activeHotkey)
+    {
+        if (_captureMenuItem != null)
+            _captureMenuItem.Text = $"Brzi unos ({activeHotkey})";
+        _dropZone?.UpdateHotkeyLabel(activeHotkey);
     }
 
     private async Task HandleQuickCaptureAsync(string rawLine)

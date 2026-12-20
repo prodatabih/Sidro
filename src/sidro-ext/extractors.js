@@ -167,14 +167,21 @@ async function sidroExtractCurrentEmail() {
   }
 
   // --- OUTLOOK WEB ---
-  if (host.includes('outlook.live.com') || host.includes('outlook.office.com') || host.includes('outlook.office365.com')) {
+  if (
+    host.includes('outlook.live.com') ||
+    host.includes('outlook.office.com') ||
+    host.includes('outlook.office365.com') ||
+    host.includes('outlook.cloud.microsoft')
+  ) {
     const subjectEl =
+      document.querySelector('[data-app-section="ConversationContainer"] [role="heading"]') ||
       document.querySelector('[role="main"] [role="heading"]') ||
       document.querySelector('[data-app-section="ConversationContainer"] span[title]');
     const bodyEl =
       document.querySelector('[aria-label="Message body"]') ||
       document.querySelector('[aria-label="Tijelo poruke"]') ||
-      document.querySelector('.UniqueMessageBody');
+      document.querySelector('.UniqueMessageBody') ||
+      document.querySelector('[role="document"]');
 
     if (!subjectEl && !bodyEl) {
       return {
@@ -185,17 +192,38 @@ async function sidroExtractCurrentEmail() {
     const title = (subjectEl?.textContent || document.title || '(Bez naslova)').trim();
     const body = (bodyEl?.innerText || '').trim();
 
+    // Extract sender name & email from Outlook Web persona / From header
+    let senderName = null;
+    let senderEmail = null;
+    const fromCandidate =
+      document.querySelector('[aria-label*="From:"], [aria-label*="Od:"]') ||
+      document.querySelector('[data-testid="SentReceivedSaved"]')?.parentElement?.querySelector('span[title*="@"]') ||
+      document.querySelector('[role="main"] span[title*="@"]');
+    const rawFrom = fromCandidate?.getAttribute('title') || fromCandidate?.textContent || '';
+    const emailMatch = rawFrom.match(/([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/);
+    if (emailMatch) {
+      senderEmail = emailMatch[1];
+      const namePart = rawFrom.replace(emailMatch[0], '').replace(/[<>()]/g, '').trim();
+      if (namePart) senderName = namePart;
+    } else if (rawFrom.trim()) {
+      senderName = rawFrom.trim();
+    }
+
+    // Deterministic ID from Outlook Web URL /id/<itemId> so repeated clicks deduplicate
+    const urlIdMatch = window.location.pathname.match(/\/id\/([^/?#]+)/i);
+    const deterministicId = urlIdMatch ? `owa:${decodeURIComponent(urlIdMatch[1])}` : null;
+
     return {
       kind: 'json',
       payload: {
         title,
         body,
-        senderName: null,
-        senderEmail: null,
+        senderName,
+        senderEmail,
         receivedAt: null,
-        messageId: null,
+        messageId: deterministicId,
         sourceUrl: window.location.href,
-        sourceApp: 'ext'
+        sourceApp: 'outlook'
       }
     };
   }

@@ -17,6 +17,7 @@ public sealed class SidroHostConfig
     public bool RequireHostValidation { get; set; } = true;
     public bool EnableWatchedFolder { get; set; } = true;
     public bool EnableOcrWorker { get; set; } = true;
+    public IHotkeyRebindHandler? HotkeyRebindHandler { get; set; }
 }
 
 public static class SidroApiHost
@@ -69,6 +70,7 @@ public static class SidroApiHost
         builder.Services.AddSingleton(sp => new SidroAuthService(authOptions, dataOptions.DataDirectory));
         builder.Services.AddSingleton<OcrSignal>();
         builder.Services.AddSingleton<IOcrEngine, TesseractOcrEngine>();
+        builder.Services.AddSingleton<IHotkeyRebindHandler>(hostConfig.HotkeyRebindHandler ?? new NoOpHotkeyRebindHandler());
         builder.Services.AddScoped<IngestService>();
 
         if (hostConfig.EnableOcrWorker && !string.Equals(builder.Configuration["Sidro:DisableOcrWorker"], "true", StringComparison.OrdinalIgnoreCase))

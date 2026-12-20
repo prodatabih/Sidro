@@ -27,7 +27,7 @@
         <Border.ContextMenu>
             <ContextMenu>
                 <MenuItem Header="Otvori Sidro" FontWeight="SemiBold" Click="MenuOpen_Click"/>
-                <MenuItem Header="Brzi unos (Ctrl+Alt+Space)" Click="MenuQuickCapture_Click"/>
+                <MenuItem x:Name="MenuQuickCaptureItem" Header="Brzi unos (Ctrl+Alt+Space)" Click="MenuQuickCapture_Click"/>
                 <MenuItem Header="Otvori nadzirani folder" Click="MenuWatchedFolder_Click"/>
                 <Separator/>
                 <MenuItem Header="Sakrij Drop-zonu" Click="MenuHideDropZone_Click"/>

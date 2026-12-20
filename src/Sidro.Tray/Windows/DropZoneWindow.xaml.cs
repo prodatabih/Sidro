@@ -42,6 +42,11 @@ public partial class DropZoneWindow : Window
         Top = workArea.Bottom - Height - 18;
     }
 
+    public void UpdateHotkeyLabel(string hotkey)
+    {
+        MenuQuickCaptureItem.Header = $"Brzi unos ({hotkey})";
+    }
+
     private void MenuOpen_Click(object sender, RoutedEventArgs e) => _onOpenApp();
     private void MenuQuickCapture_Click(object sender, RoutedEventArgs e) => _onQuickCapture();
     private void MenuWatchedFolder_Click(object sender, RoutedEventArgs e) => _onOpenWatchedFolder();

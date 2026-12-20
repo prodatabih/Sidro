@@ -1,12 +1,18 @@
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using Sidro.Tray.Services;
 
 namespace Sidro.Tray.Windows;
 
 public partial class QuickCaptureWindow : Window
 {
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
     private readonly Func<string, Task> _onSubmitText;
     private readonly Func<List<DroppedPayload>, bool, Task> _onDropFiles;
     private bool _submitting;
@@ -31,6 +37,11 @@ public partial class QuickCaptureWindow : Window
         _submitting = false;
 
         Show();
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero)
+        {
+            SetForegroundWindow(hwnd);
+        }
         Activate();
         CaptureInput.Focus();
         Keyboard.Focus(CaptureInput);

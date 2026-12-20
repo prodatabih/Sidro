@@ -495,7 +495,11 @@ public static class ApiEndpoints
             return Results.Ok(all);
         });
 
-        api.MapPut("/settings", async (Dictionary<string, string> updates, ReferenceRepository refs, CancellationToken ct) =>
+        api.MapPut("/settings", async (
+            Dictionary<string, string> updates,
+            ReferenceRepository refs,
+            IHotkeyRebindHandler hotkeyHandler,
+            CancellationToken ct) =>
         {
             var allowedKeys = new HashSet<string>(StringComparer.Ordinal)
             {
@@ -504,12 +508,30 @@ public static class ApiEndpoints
                 "ocr_languages"
             };
 
+            string? normalizedHotkey = null;
+            if (updates.TryGetValue("hotkey", out var requestedHotkey))
+            {
+                var applyResult = hotkeyHandler.TryApplyHotkey(requestedHotkey ?? string.Empty);
+                if (applyResult.Supported && !applyResult.Registered)
+                {
+                    return Results.Json(
+                        new
+                        {
+                            code = "hotkey_conflict",
+                            message = applyResult.Message ?? $"Prečica '{requestedHotkey}' nije uspjela. Pokušaj drugu kombinaciju."
+                        },
+                        statusCode: StatusCodes.Status409Conflict);
+                }
+                normalizedHotkey = applyResult.ActiveHotkey;
+            }
+
             foreach (var (k, v) in updates)
             {
-                if (allowedKeys.Contains(k))
-                {
-                    await refs.SetSettingAsync(k, v ?? string.Empty, ct);
-                }
+                if (!allowedKeys.Contains(k)) continue;
+                var val = k == "hotkey" && !string.IsNullOrWhiteSpace(normalizedHotkey)
+                    ? normalizedHotkey
+                    : (v ?? string.Empty);
+                await refs.SetSettingAsync(k, val, ct);
             }
 
             var all = await refs.GetSettingsAsync(ct);

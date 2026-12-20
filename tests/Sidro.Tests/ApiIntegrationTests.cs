@@ -41,7 +41,7 @@ public sealed class SidroTestHost : IAsyncDisposable
         UnauthenticatedClient = server.CreateClient();
     }
 
-    public static async Task<SidroTestHost> CreateAsync(IOcrEngine? customOcr = null)
+    public static async Task<SidroTestHost> CreateAsync(IOcrEngine? customOcr = null, IHotkeyRebindHandler? hotkeyHandler = null)
     {
         var tempDir = Path.Combine(Path.GetTempPath(), "sidro_test_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempDir);
@@ -63,6 +63,7 @@ public sealed class SidroTestHost : IAsyncDisposable
         builder.Services.AddSingleton(new SidroAuthService(authOptions, tempDir));
         builder.Services.AddSingleton<OcrSignal>();
         builder.Services.AddSingleton<IOcrEngine>(customOcr ?? new FakeOcrEngine());
+        builder.Services.AddSingleton<IHotkeyRebindHandler>(hotkeyHandler ?? new NoOpHotkeyRebindHandler());
         builder.Services.AddScoped<IngestService>();
         builder.Services.AddSingleton<OcrBackgroundService>();
 
@@ -365,6 +366,48 @@ public class ApiIntegrationTests
         Assert.NotNull(removedLink);
         Assert.True(removedLink.IsDeleted);
         Assert.True(removedLink.Dirty);
+    }
+
+    [Fact]
+    public async Task Settings_LiveHotkeyRebindSucceedsAndRejectsConflict()
+    {
+        var fakeHandler = new FakeHotkeyHandler();
+        await using var host = await SidroTestHost.CreateAsync(hotkeyHandler: fakeHandler);
+
+        // Valid hotkey rebinds live and persists normalized value
+        var okResp = await host.Client.PutAsJsonAsync("/api/settings", new Dictionary<string, string>
+        {
+            ["hotkey"] = "Ctrl+ALT+S"
+        });
+        Assert.Equal(HttpStatusCode.OK, okResp.StatusCode);
+        var okSettings = await okResp.Content.ReadFromJsonAsync<Dictionary<string, string>>(JsonOpts);
+        Assert.Equal("Ctrl+Alt+S", okSettings?["hotkey"]);
+        Assert.Equal("Ctrl+Alt+S", fakeHandler.LastApplied);
+
+        // Taken/conflicting hotkey returns 409 and does NOT overwrite saved hotkey
+        var conflictResp = await host.Client.PutAsJsonAsync("/api/settings", new Dictionary<string, string>
+        {
+            ["hotkey"] = "Ctrl+Alt+Z"
+        });
+        Assert.Equal(HttpStatusCode.Conflict, conflictResp.StatusCode);
+
+        var saved = await host.Client.GetFromJsonAsync<Dictionary<string, string>>("/api/settings", JsonOpts);
+        Assert.Equal("Ctrl+Alt+S", saved?["hotkey"]);
+    }
+
+    private sealed class FakeHotkeyHandler : IHotkeyRebindHandler
+    {
+        public string LastApplied { get; private set; } = "Ctrl+Alt+Space";
+
+        public HotkeyApplyResult TryApplyHotkey(string requestedHotkey)
+        {
+            if (requestedHotkey.Equals("Ctrl+Alt+Z", StringComparison.OrdinalIgnoreCase))
+            {
+                return new HotkeyApplyResult(true, false, LastApplied, "Prečica je zauzeta.");
+            }
+            LastApplied = "Ctrl+Alt+S";
+            return new HotkeyApplyResult(true, true, LastApplied, null);
+        }
     }
 
     private static async Task<HttpResponseMessage> PostFileAsync(HttpClient client, byte[] bytes, string fileName, bool isPrivate = false)

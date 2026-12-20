@@ -103,13 +103,44 @@ export function SettingsView({ categories, statuses, onReferenceChanged, onNotif
         <h2>Lokalne postavke i nadzirani folder</h2>
         <div style={{ display: 'grid', gap: 12, marginBottom: 14 }}>
           <div className="field-group">
-            <label className="field-label" htmlFor="set-hotkey">Globalna prečica za brzi unos</label>
-            <input
-              id="set-hotkey"
-              className="input-control"
-              value={settings.hotkey ?? 'Ctrl+Alt+Space'}
-              onChange={(e) => setSettings({ ...settings, hotkey: e.target.value })}
-            />
+            <label className="field-label" htmlFor="set-hotkey">
+              Globalna prečica za brzi unos (aktivira se odmah bez ponovnog pokretanja)
+            </label>
+            <div className="inline-form">
+              <input
+                id="set-hotkey"
+                className="input-control"
+                style={{ flex: 1, minWidth: 200 }}
+                value={settings.hotkey ?? 'Ctrl+Alt+Space'}
+                onChange={(e) => setSettings({ ...settings, hotkey: e.target.value })}
+                onKeyDown={(e) => {
+                  // Allow pressing a modifier + key directly inside the field to record the shortcut
+                  const key = e.key;
+                  if (key === 'Tab' || key === 'Backspace' || key === 'Delete' || key === 'Enter') return;
+                  if (key === 'Control' || key === 'Alt' || key === 'Shift' || key === 'Meta') return;
+                  if (!e.ctrlKey && !e.altKey && !e.shiftKey) return;
+                  e.preventDefault();
+                  const parts: string[] = [];
+                  if (e.ctrlKey) parts.push('Ctrl');
+                  if (e.altKey) parts.push('Alt');
+                  if (e.shiftKey) parts.push('Shift');
+                  const keyName =
+                    key === ' '
+                      ? 'Space'
+                      : key.length === 1
+                        ? key.toUpperCase()
+                        : /^F([1-9]|1[0-2])$/i.test(key)
+                          ? key.toUpperCase()
+                          : '';
+                  if (keyName) {
+                    setSettings({ ...settings, hotkey: [...parts, keyName].join('+') });
+                  }
+                }}
+              />
+              <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                Klikni u polje i pritisni kombinaciju (npr. Ctrl+Alt+S ili Ctrl+Alt+Space)
+              </span>
+            </div>
           </div>
 
           <div className="field-group">
