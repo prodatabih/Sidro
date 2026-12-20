@@ -59,67 +59,8 @@ public static class EmailFileParser
         var messageId = message.MessageId;
 
         var attachments = new List<ParsedAttachment>();
-        var bodyParts = message.BodyParts.ToList();
         var untitledPdfIndex = 0;
-
-        foreach (var entity in bodyParts)
-        {
-            if (entity is MimePart part)
-            {
-                var mediaType = part.ContentType?.MediaType ?? string.Empty;
-                var mediaSubtype = part.ContentType?.MediaSubtype ?? string.Empty;
-                var rawName = part.FileName ?? part.ContentType?.Name;
-                var hasFileName = !string.IsNullOrWhiteSpace(rawName);
-                var isExplicitAttachment = part.IsAttachment;
-                var isPdf = string.Equals(mediaType, "application", StringComparison.OrdinalIgnoreCase) &&
-                            string.Equals(mediaSubtype, "pdf", StringComparison.OrdinalIgnoreCase);
-
-                // Skip plain/html email bodies that are not explicit attachments and have no filename
-                var isTextBody = string.Equals(mediaType, "text", StringComparison.OrdinalIgnoreCase) &&
-                                 (string.Equals(mediaSubtype, "plain", StringComparison.OrdinalIgnoreCase) ||
-                                  string.Equals(mediaSubtype, "html", StringComparison.OrdinalIgnoreCase));
-                if (isTextBody && !isExplicitAttachment && !hasFileName)
-                    continue;
-
-                // Skip inline CID images (signature logos/icons) unless explicitly marked as attachment
-                var isInlineCidImage = !isExplicitAttachment
-                                       && part.ContentDisposition?.Disposition?.Equals(ContentDisposition.Inline, StringComparison.OrdinalIgnoreCase) == true
-                                       && !string.IsNullOrEmpty(part.ContentId)
-                                       && string.Equals(mediaType, "image", StringComparison.OrdinalIgnoreCase);
-                if (isInlineCidImage)
-                    continue;
-
-                // Must be an explicit attachment, have a filename/name, or be a PDF/binary document
-                if (!isExplicitAttachment && !hasFileName && !isPdf)
-                    continue;
-
-                if (part.Content == null)
-                    continue;
-
-                using var attMs = new MemoryStream();
-                part.Content.DecodeTo(attMs);
-                var bytes = attMs.ToArray();
-                if (bytes.Length == 0)
-                    continue;
-
-                var fallbackName = isPdf ? $"prilog_{++untitledPdfIndex}.pdf" : "prilog.bin";
-                var fileName = SanitizeFileName(hasFileName ? rawName! : fallbackName);
-                var mimeType = part.ContentType?.MimeType ?? GuessMimeType(fileName);
-                if (string.Equals(mimeType, "application/octet-stream", StringComparison.OrdinalIgnoreCase))
-                {
-                    mimeType = GuessMimeType(fileName);
-                }
-
-                attachments.Add(new ParsedAttachment(fileName, mimeType, bytes));
-            }
-            else if (entity is MessagePart msgPart && msgPart.Message != null)
-            {
-                using var attMs = new MemoryStream();
-                msgPart.Message.WriteTo(attMs);
-                var fileName = SanitizeFileName((msgPart.Message.Subject ?? "poruka") + ".eml");
-                attachments.Add(new ParsedAttachment(fileName, "message/rfc822", attMs.ToArray()));
-            }
-        }
+        CollectAttachments(message.Body, attachments, ref untitledPdfIndex);
 
         return new ParsedEmail(
             Subject: subject,
@@ -130,6 +71,94 @@ public static class EmailFileParser
             DateHeader: dateHeader,
             MessageId: messageId,
             Attachments: attachments);
+    }
+
+    private static void CollectAttachments(MimeEntity? entity, List<ParsedAttachment> attachments, ref int untitledPdfIndex)
+    {
+        if (entity == null)
+            return;
+
+        if (entity is Multipart multipart)
+        {
+            foreach (var child in multipart)
+            {
+                CollectAttachments(child, attachments, ref untitledPdfIndex);
+            }
+            return;
+        }
+
+        if (entity is MessagePart msgPart && msgPart.Message != null)
+        {
+            using var attMs = new MemoryStream();
+            msgPart.Message.WriteTo(attMs);
+            var bytes = attMs.ToArray();
+            if (bytes.Length > 0)
+            {
+                var fileName = SanitizeFileName((msgPart.Message.Subject ?? "poruka") + ".eml");
+                attachments.Add(new ParsedAttachment(fileName, "message/rfc822", bytes));
+            }
+            return;
+        }
+
+        if (entity is MimePart part)
+        {
+            var mediaType = part.ContentType?.MediaType ?? string.Empty;
+            var mediaSubtype = part.ContentType?.MediaSubtype ?? string.Empty;
+            var rawName = part.FileName ?? part.ContentType?.Name;
+            var hasFileName = !string.IsNullOrWhiteSpace(rawName);
+            var isExplicitAttachment = part.IsAttachment;
+            var isPdfMime = string.Equals(mediaType, "application", StringComparison.OrdinalIgnoreCase) &&
+                            string.Equals(mediaSubtype, "pdf", StringComparison.OrdinalIgnoreCase);
+
+            // Skip plain/html email bodies that are not explicit attachments and have no filename
+            var isTextBody = string.Equals(mediaType, "text", StringComparison.OrdinalIgnoreCase) &&
+                             (string.Equals(mediaSubtype, "plain", StringComparison.OrdinalIgnoreCase) ||
+                              string.Equals(mediaSubtype, "html", StringComparison.OrdinalIgnoreCase));
+            if (isTextBody && !isExplicitAttachment && !hasFileName)
+                return;
+
+            // Skip inline CID images (signature logos/icons) unless explicitly marked as attachment
+            var isInlineCidImage = !isExplicitAttachment
+                                   && part.ContentDisposition?.Disposition?.Equals(ContentDisposition.Inline, StringComparison.OrdinalIgnoreCase) == true
+                                   && !string.IsNullOrEmpty(part.ContentId)
+                                   && string.Equals(mediaType, "image", StringComparison.OrdinalIgnoreCase);
+            if (isInlineCidImage)
+                return;
+
+            // Skip S/MIME detached signature metadata (smime.p7s)
+            if (string.Equals(mediaType, "application", StringComparison.OrdinalIgnoreCase) &&
+                (mediaSubtype.Contains("pkcs7-signature", StringComparison.OrdinalIgnoreCase) ||
+                 mediaSubtype.Contains("pgp-signature", StringComparison.OrdinalIgnoreCase)))
+                return;
+
+            if (part.Content == null)
+                return;
+
+            using var attMs = new MemoryStream();
+            part.Content.DecodeTo(attMs);
+            var bytes = attMs.ToArray();
+            if (bytes.Length == 0)
+                return;
+
+            var sniffedPdf = FileTypeSniffer.Detect(bytes) == DetectedFileType.Pdf;
+            if (!isExplicitAttachment && !hasFileName && !isPdfMime && !sniffedPdf)
+                return;
+
+            var fileName = SanitizeFileName(hasFileName
+                ? rawName!
+                : ((isPdfMime || sniffedPdf) ? $"prilog_{++untitledPdfIndex}.pdf" : "prilog.bin"));
+            var mimeType = part.ContentType?.MimeType ?? GuessMimeType(fileName);
+            if (sniffedPdf)
+            {
+                mimeType = "application/pdf";
+            }
+            else if (string.Equals(mimeType, "application/octet-stream", StringComparison.OrdinalIgnoreCase))
+            {
+                mimeType = GuessMimeType(fileName);
+            }
+
+            attachments.Add(new ParsedAttachment(fileName, mimeType, bytes));
+        }
     }
 
     public static ParsedEmail ParseMsg(byte[] content)

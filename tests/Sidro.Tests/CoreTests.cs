@@ -137,10 +137,12 @@ public class CoreTests
     }
 
     [Fact]
-    public void EmailFileParser_ExtractsInlineAndHeaderlessMultiplePdfsAndSkipsCidLogo()
+    public void EmailFileParser_ExtractsStandardInlineHeaderlessAndOctetStreamPdfsAndSkipsCidLogo()
     {
         var pdf1B64 = Convert.ToBase64String(System.Text.Encoding.ASCII.GetBytes("%PDF-1.4\n1\n%%EOF"));
         var pdf2B64 = Convert.ToBase64String(System.Text.Encoding.ASCII.GetBytes("%PDF-1.4\n2\n%%EOF"));
+        var pdf3B64 = Convert.ToBase64String(System.Text.Encoding.ASCII.GetBytes("%PDF-1.4\n3\n%%EOF"));
+        var pdf4B64 = Convert.ToBase64String(System.Text.Encoding.ASCII.GetBytes("%PDF-1.4\n4\n%%EOF"));
         var pngB64 = Convert.ToBase64String(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A });
 
         var eml = $"""
@@ -164,22 +166,35 @@ public class CoreTests
 
             {pngB64}
             --B1
-            Content-Type: application/pdf; name="faktura_1126.pdf"
-            Content-Disposition: inline; filename="faktura_1126.pdf"
+            Content-Type: application/pdf; name="faktura_std.pdf"
+            Content-Disposition: attachment; filename="faktura_std.pdf"
             Content-Transfer-Encoding: base64
 
             {pdf1B64}
             --B1
-            Content-Type: application/pdf; name="specifikacija.pdf"
+            Content-Type: application/pdf; name="faktura_inline.pdf"
+            Content-Disposition: inline; filename="faktura_inline.pdf"
             Content-Transfer-Encoding: base64
 
             {pdf2B64}
+            --B1
+            Content-Type: application/pdf; name="specifikacija.pdf"
+            Content-Transfer-Encoding: base64
+
+            {pdf3B64}
+            --B1
+            Content-Type: application/octet-stream
+            Content-Transfer-Encoding: base64
+
+            {pdf4B64}
             --B1--
             """;
 
         var parsed = EmailFileParser.ParseEml(System.Text.Encoding.UTF8.GetBytes(eml));
-        Assert.Equal(2, parsed.Attachments.Count);
-        Assert.Contains(parsed.Attachments, a => a.FileName == "faktura_1126.pdf" && a.MimeType == "application/pdf");
+        Assert.Equal(4, parsed.Attachments.Count);
+        Assert.Contains(parsed.Attachments, a => a.FileName == "faktura_std.pdf" && a.MimeType == "application/pdf");
+        Assert.Contains(parsed.Attachments, a => a.FileName == "faktura_inline.pdf" && a.MimeType == "application/pdf");
         Assert.Contains(parsed.Attachments, a => a.FileName == "specifikacija.pdf" && a.MimeType == "application/pdf");
+        Assert.Contains(parsed.Attachments, a => a.FileName == "prilog_1.pdf" && a.MimeType == "application/pdf");
     }
 }

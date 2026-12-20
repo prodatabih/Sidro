@@ -306,6 +306,10 @@ public partial class App : System.Windows.Application
                     : $"Učitano {created} stavki{attPart}{privPart}";
                 _toast?.ShowMessage(msg, 1800);
             }
+            else if (duplicates > 0 && attachments > 0)
+            {
+                _toast?.ShowMessage($"Dodano {attachments} {(attachments == 1 ? "prilog" : "priloga")} na postojeći mail", 1800);
+            }
             else if (duplicates > 0)
             {
                 _toast?.ShowMessage("Već postoji u Sidru", 1500);
