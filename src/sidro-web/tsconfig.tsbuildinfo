@@ -1,1 +1,1 @@
-{"root":["./src/App.tsx","./src/api.ts","./src/main.tsx","./src/quickCaptureParser.ts","./src/types.ts","./src/components/FailedIngestsView.tsx","./src/components/ItemDetail.tsx","./src/components/SettingsView.tsx"],"version":"5.8.3"}
+{"root":["./src/App.tsx","./src/api.ts","./src/main.tsx","./src/quickCaptureParser.ts","./src/types.ts","./src/components/FailedIngestsView.tsx","./src/components/ItemDetail.tsx","./src/components/SettingsView.tsx","./src/components/ShortcutsModal.tsx"],"version":"5.8.3"}

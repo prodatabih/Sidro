@@ -395,6 +395,61 @@ public class ApiIntegrationTests
         Assert.Equal("Ctrl+Alt+S", saved?["hotkey"]);
     }
 
+    [Fact]
+    public async Task Ingest_EmailBundleSavesAttachmentsAndUpgradesExistingItem()
+    {
+        await using var host = await SidroTestHost.CreateAsync();
+
+        // First import without attachment (simulating earlier Gmail JSON capture)
+        var initial = await host.Client.PostAsJsonAsync("/api/ingest/email-json", new
+        {
+            title = "Faktura Telekom",
+            body = "U prilogu faktura.",
+            senderName = "BH Telecom",
+            senderEmail = "racuni@bhtelecom.ba",
+            messageId = "gmail:19abc123",
+            sourceApp = "gmail",
+            @private = false
+        });
+        Assert.Equal(HttpStatusCode.Created, initial.StatusCode);
+        var initialJson = await initial.Content.ReadFromJsonAsync<JsonElement>(JsonOpts);
+        var itemId = initialJson.GetProperty("item").GetProperty("id").GetString()!;
+        Assert.Equal(0, initialJson.GetProperty("item").GetProperty("attachments").GetArrayLength());
+
+        // Re-import via /api/ingest/email-bundle with PDF attachment -> attaches PDF to the SAME item and triggers OCR
+        using var form = new MultipartFormDataContent();
+        form.Add(new StringContent(JsonSerializer.Serialize(new
+        {
+            title = "Faktura Telekom",
+            body = "U prilogu faktura.",
+            senderName = "BH Telecom",
+            senderEmail = "racuni@bhtelecom.ba",
+            messageId = "gmail:19abc123",
+            sourceApp = "gmail",
+            @private = false
+        })), "metadata");
+        var pdfBytes = BuildBlankValidPdf();
+        var pdfContent = new ByteArrayContent(pdfBytes);
+        pdfContent.Headers.ContentType = new MediaTypeHeaderValue("application/pdf");
+        form.Add(pdfContent, "attachments", "faktura_decembar.pdf");
+
+        var bundleResp = await host.Client.PostAsync("/api/ingest/email-bundle", form);
+        Assert.Equal(HttpStatusCode.OK, bundleResp.StatusCode);
+        var bundleJson = await bundleResp.Content.ReadFromJsonAsync<JsonElement>(JsonOpts);
+        Assert.Equal(itemId, bundleJson.GetProperty("item").GetProperty("id").GetString());
+        Assert.Equal(1, bundleJson.GetProperty("attachmentsAdded").GetInt32());
+        Assert.Equal(1, bundleJson.GetProperty("item").GetProperty("attachments").GetArrayLength());
+
+        // Run OCR and verify attachment text is searchable
+        var ocrWorker = host.App.Services.GetRequiredService<OcrBackgroundService>();
+        await ocrWorker.ProcessAllPendingAsync();
+
+        var found = await host.Client.GetFromJsonAsync<PagedResult<ItemListEntryDto>>("/api/items?q=998877", JsonOpts);
+        Assert.NotNull(found);
+        Assert.Single(found.Items);
+        Assert.Equal(itemId, found.Items[0].Id);
+    }
+
     private sealed class FakeHotkeyHandler : IHotkeyRebindHandler
     {
         public string LastApplied { get; private set; } = "Ctrl+Alt+Space";

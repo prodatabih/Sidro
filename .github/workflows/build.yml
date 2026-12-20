@@ -64,10 +64,11 @@ jobs:
             -p:PublishReadyToRun=true `
             -o publish/Sidro
 
-      - name: Bundle Chrome/Edge Gmail extension (sidro-ext)
+      - name: Bundle Chrome/Edge Gmail extension (sidro-ext) and shortcuts guide
         shell: pwsh
         run: |
           Copy-Item -Path src/sidro-ext -Destination publish/Sidro/sidro-ext -Recurse -Force
+          Copy-Item -Path docs/Kratice_i_uputstvo.md -Destination publish/Sidro/Uputstvo_Kratice.md -Force
 
       - name: Bundle Tesseract traineddata (bos, hrv, srp_latn, eng)
         shell: pwsh

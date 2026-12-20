@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Sidro — Pošalji mail u Sidro",
-  "version": "3.0.0",
-  "description": "Jednim klikom prebacuje otvoreni Gmail ili Outlook Web mail (sa prilozima) u lokalni Sidro.",
+  "version": "3.1.0",
+  "description": "Jednim klikom prebacuje otvoreni Gmail ili Outlook Web mail (sa svim prilozima) u lokalni Sidro.",
   "permissions": [
     "activeTab",
     "scripting",
@@ -12,6 +12,8 @@
     "http://127.0.0.1:5180/*",
     "http://localhost:5180/*",
     "https://mail.google.com/*",
+    "https://mail-attachment.googleusercontent.com/*",
+    "https://*.googleusercontent.com/*",
     "https://outlook.live.com/*",
     "https://outlook.office.com/*",
     "https://outlook.office365.com/*",

@@ -181,7 +181,10 @@ public sealed class IngestService
         }
     }
 
-    public async Task<FileIngestOutcome> IngestEmailJsonAsync(EmailJsonIngestInput input, CancellationToken ct = default)
+    public async Task<FileIngestOutcome> IngestEmailJsonAsync(
+        EmailJsonIngestInput input,
+        IReadOnlyList<ParsedAttachment>? attachments = null,
+        CancellationToken ct = default)
     {
         var title = string.IsNullOrWhiteSpace(input.Title) ? "(Bez naslova)" : input.Title.Trim();
         var body = input.Body ?? string.Empty;
@@ -193,8 +196,24 @@ public sealed class IngestService
             input.ReceivedAt,
             body);
 
-        // Append note indicating fallback capture without attachments per spec
-        var bodyWithNote = string.IsNullOrWhiteSpace(body)
+        var attInputs = new List<IngestAttachmentInput>();
+        if (attachments != null)
+        {
+            foreach (var att in attachments)
+            {
+                if (att.Content.Length == 0 || att.Content.LongLength > MaxFileSizeBytes)
+                    continue;
+                var safeName = EmailFileParser.SanitizeFileName(att.FileName);
+                var mimeType = string.IsNullOrWhiteSpace(att.MimeType) || att.MimeType == "application/octet-stream"
+                    ? EmailFileParser.GuessMimeType(safeName)
+                    : att.MimeType;
+                var (sha256, sizeBytes) = await _blobs.SaveAsync(att.Content, ct);
+                var needsText = IsExtractableAttachment(mimeType, safeName, att.Content);
+                attInputs.Add(new IngestAttachmentInput(safeName, mimeType, sizeBytes, sha256, needsText));
+            }
+        }
+
+        var bodyWithNote = string.IsNullOrWhiteSpace(body) && attInputs.Count == 0
             ? "[Nepotpun unos iz ekstenzije — prilozi nisu preuzeti]"
             : body;
 
@@ -210,9 +229,15 @@ public sealed class IngestService
             SenderEmail: input.SenderEmail,
             ReceivedAt: input.ReceivedAt,
             IsPrivate: input.Private,
-            Attachments: []);
+            Attachments: attInputs);
 
         var result = await _items.UpsertIngestedAsync(ingestInput, ct);
+
+        foreach (var att in result.Item.Attachments.Where(a => a.TextState == AttachmentTextStates.Pending))
+        {
+            _ocrSignal.Notify(att.Id);
+        }
+
         var statusCode = result.Duplicate ? StatusCodes.Status200OK : StatusCodes.Status201Created;
         return new FileIngestOutcome(true, statusCode, null, null, result);
     }

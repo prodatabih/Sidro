@@ -291,7 +291,7 @@ public static class ApiEndpoints
 
         api.MapPost("/ingest/email-json", async (EmailJsonIngestInput req, IngestService ingest, CancellationToken ct) =>
         {
-            var outcome = await ingest.IngestEmailJsonAsync(req, ct);
+            var outcome = await ingest.IngestEmailJsonAsync(req, attachments: null, ct);
             var res = outcome.Result!;
             var payload = new
             {
@@ -305,6 +305,74 @@ public static class ApiEndpoints
                 ? Results.Created($"/api/items/{res.Item.Id}", payload)
                 : Results.Ok(payload);
         });
+
+        api.MapPost("/ingest/email-bundle", async (HttpRequest request, IngestService ingest, CancellationToken ct) =>
+        {
+            var bodySizeFeature = request.HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>();
+            if (bodySizeFeature is { IsReadOnly: false })
+            {
+                bodySizeFeature.MaxRequestBodySize = IngestService.MaxFileSizeBytes + 5 * 1024 * 1024;
+            }
+
+            if (!request.HasFormContentType)
+            {
+                return Results.Json(new { code = "invalid_content_type", message = "Očekuje se multipart/form-data." },
+                    statusCode: StatusCodes.Status415UnsupportedMediaType);
+            }
+
+            var form = await request.ReadFormAsync(ct);
+            var metaRaw = form["metadata"].FirstOrDefault();
+            if (string.IsNullOrWhiteSpace(metaRaw))
+            {
+                return Results.Json(new { code = "missing_metadata", message = "Nedostaju podaci o mailu." },
+                    statusCode: StatusCodes.Status400BadRequest);
+            }
+
+            EmailJsonIngestInput? meta;
+            try
+            {
+                meta = System.Text.Json.JsonSerializer.Deserialize<EmailJsonIngestInput>(
+                    metaRaw,
+                    new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            }
+            catch
+            {
+                meta = null;
+            }
+
+            if (meta == null)
+            {
+                return Results.Json(new { code = "invalid_metadata", message = "Neispravan JSON format podataka o mailu." },
+                    statusCode: StatusCodes.Status400BadRequest);
+            }
+
+            var parsedAtts = new List<Sidro.Core.Parsing.ParsedAttachment>();
+            foreach (var f in form.Files)
+            {
+                if (f.Length <= 0 || f.Length > IngestService.MaxFileSizeBytes)
+                    continue;
+                using var ms = new MemoryStream((int)f.Length);
+                await f.CopyToAsync(ms, ct);
+                parsedAtts.Add(new Sidro.Core.Parsing.ParsedAttachment(
+                    f.FileName,
+                    string.IsNullOrWhiteSpace(f.ContentType) ? "application/octet-stream" : f.ContentType,
+                    ms.ToArray()));
+            }
+
+            var outcome = await ingest.IngestEmailJsonAsync(meta, parsedAtts, ct);
+            var res = outcome.Result!;
+            var payload = new
+            {
+                item = res.Item,
+                duplicate = res.Duplicate,
+                restored = res.Restored,
+                attachmentsAdded = res.AttachmentsAdded
+            };
+
+            return outcome.StatusCode == StatusCodes.Status201Created
+                ? Results.Created($"/api/items/{res.Item.Id}", payload)
+                : Results.Ok(payload);
+        }).DisableAntiforgery();
 
         // --- Attachments ---
         api.MapGet("/attachments/{id}/content", async (

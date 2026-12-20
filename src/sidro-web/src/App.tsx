@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   Clock,
   FileText,
+  HelpCircle,
   Inbox,
   Layers,
   Lock,
@@ -23,6 +24,7 @@ import { api, ApiError, setBearerToken } from './api';
 import { FailedIngestsView } from './components/FailedIngestsView';
 import { ItemDetail } from './components/ItemDetail';
 import { SettingsView } from './components/SettingsView';
+import { ShortcutsModal } from './components/ShortcutsModal';
 import { parseQuickCapture } from './quickCaptureParser';
 import type { Category, ItemDetail as ItemDetailType, ItemListEntry, Status, SystemStatus } from './types';
 
@@ -87,6 +89,8 @@ export function App() {
   const [isDragging, setIsDragging] = useState(false);
   const [dragShiftHeld, setDragShiftHeld] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [activeHotkey, setActiveHotkey] = useState('Ctrl+Alt+Space');
 
   const captureRef = useRef<HTMLInputElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -371,7 +375,9 @@ export function App() {
         (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
 
       if (e.key === 'Escape') {
-        if (inInput) {
+        if (showShortcuts) {
+          setShowShortcuts(false);
+        } else if (inInput) {
           target.blur();
         } else if (selectedId) {
           setSelectedId(null);
@@ -381,7 +387,10 @@ export function App() {
 
       if (inInput) return;
 
-      if (e.key === 'n') {
+      if (e.key === '?') {
+        e.preventDefault();
+        setShowShortcuts((v) => !v);
+      } else if (e.key === 'n') {
         e.preventDefault();
         captureRef.current?.focus();
       } else if (e.key === '/') {
@@ -402,7 +411,7 @@ export function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [authState, items, selectedId]);
+  }, [authState, items, selectedId, showShortcuts]);
 
   const handleManualUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -611,6 +620,19 @@ export function App() {
             }}
           >
             <Settings size={15} /> Postavke
+          </button>
+          <button
+            type="button"
+            className="nav-item"
+            onClick={() => {
+              api.getSettings().then((s) => {
+                if (s.hotkey) setActiveHotkey(s.hotkey);
+              }).catch(() => {});
+              setShowShortcuts(true);
+            }}
+          >
+            <HelpCircle size={15} /> Kratice
+            <span className="nav-count">?</span>
           </button>
 
           <div className="status-pill-bar" title="Lokalna SQLite baza na laptopu">
@@ -903,6 +925,11 @@ export function App() {
             </p>
           </div>
         </div>
+      )}
+
+      {/* Shortcuts cheat-sheet modal */}
+      {showShortcuts && (
+        <ShortcutsModal hotkey={activeHotkey} onClose={() => setShowShortcuts(false)} />
       )}
 
       {/* Unobtrusive toast notification */}
