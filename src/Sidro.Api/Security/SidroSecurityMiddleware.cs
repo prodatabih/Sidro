@@ -37,11 +37,11 @@ public sealed class SidroSecurityMiddleware
         }
 
         var path = context.Request.Path.Value ?? string.Empty;
+        var isMcpRoute = path.StartsWith("/mcp", StringComparison.OrdinalIgnoreCase);
         var isApiRoute = path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase) ||
-                         string.Equals(path, "/api", StringComparison.OrdinalIgnoreCase) ||
-                         path.StartsWith("/mcp", StringComparison.OrdinalIgnoreCase);
+                         string.Equals(path, "/api", StringComparison.OrdinalIgnoreCase);
 
-        if (!isApiRoute)
+        if (!isApiRoute && !isMcpRoute)
         {
             await _next(context);
             return;
@@ -50,6 +50,43 @@ public sealed class SidroSecurityMiddleware
         // Allow CORS preflight
         if (HttpMethods.IsOptions(context.Request.Method))
         {
+            await _next(context);
+            return;
+        }
+
+        // Dedicated MCP Bearer token authentication (with 60 req/min rate limiting, no cookie/CSRF)
+        if (isMcpRoute)
+        {
+            var authHeader = context.Request.Headers.Authorization.FirstOrDefault();
+            if (string.IsNullOrWhiteSpace(authHeader) ||
+                !authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+            {
+                await WriteErrorAsync(context, StatusCodes.Status401Unauthorized, "unauthorized", "MCP endpoint zahtijeva Bearer token.");
+                return;
+            }
+
+            var rawToken = authHeader["Bearer ".Length..].Trim();
+            var connService = context.RequestServices.GetRequiredService<Sidro.Mcp.AiConnectionService>();
+            var authResult = await connService.AuthenticateAsync(rawToken, context.RequestAborted);
+
+            if (authResult.IsRateLimited)
+            {
+                await WriteErrorAsync(context, StatusCodes.Status429TooManyRequests,
+                    authResult.ErrorCode ?? "rate_limited",
+                    authResult.ErrorMessage ?? "Prekoračeno ograničenje broja poziva.");
+                return;
+            }
+
+            if (authResult.Connection == null)
+            {
+                await WriteErrorAsync(context, StatusCodes.Status401Unauthorized,
+                    authResult.ErrorCode ?? "unauthorized",
+                    authResult.ErrorMessage ?? "Nevažeći MCP token.");
+                return;
+            }
+
+            context.Items[Sidro.Mcp.McpContextKeys.Connection] = authResult.Connection;
+            context.Items[ActorItemKey] = $"mcp:{authResult.Connection.ConnectionId}";
             await _next(context);
             return;
         }

@@ -106,10 +106,10 @@ jobs:
           ### Sidro v3 — Portabilni Windows 64-bit paket
 
           Uključuje:
-          - **Sidro.Tray.exe** (brzi unos ``Ctrl+Alt+Space``, Outlook Classic OLE drop, Drop-zona sa desnim klikom → Izlaz, lokalni Web UI)
+          - **Sidro.Tray.exe** (brzi unos ``Ctrl+Alt+Space``, Outlook Classic OLE drop, Drop-zona, nativni **Sef** za lozinke/kartice/PIN-ove, lokalni Web UI i **MCP** endpoint ``/mcp``)
           - **sidro-ext/** (Chrome / Edge ekstenzija za slanje mailova iz Gmaila i Outlook Weba sa svim prilozima)
           - **tessdata/** (Tesseract OCR modeli za ``bos``, ``hrv``, ``srp_latn``, ``eng``)
-          - **Uputstvo_Kratice.md** (brzi podsjetnik svih kratica)
+          - **Uputstvo_Kratice.md** (brzi podsjetnik svih kratica, Sefa i AI/MCP-a)
 
           **Pokretanje:** Raspakuj ``Sidro-v3-win-x64.zip`` u npr. ``C:\Sidro`` i pokreni ``Sidro.Tray.exe``.
           **Samo ažuriranje ekstenzije:** Preuzmi mali ``sidro-ext.zip``, raspakuj u ``C:\Sidro\sidro-ext`` i klikni **Osvježi (↻)** na ``chrome://extensions``.

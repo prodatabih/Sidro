@@ -68,6 +68,7 @@ export function ShortcutsModal({ hotkey, onClose }: Props) {
               <div className="settings-row"><span>Rok sa satnicom (npr. <code>@petak 14:00</code>)</span><span className="kbd-hint">@rok HH:mm</span></div>
               <div className="settings-row"><span>Prioritet (1 visok, 2 normalan, 3 nizak)</span><span className="kbd-hint">!1 / !2 / !3</span></div>
               <div className="settings-row"><span>Privatna stavka (sakriveno od AI-ja)</span><span className="kbd-hint">!p</span></div>
+              <div className="settings-row"><span>Otvori nativni Sef (lozinke, PIN, kartice)</span><span className="kbd-hint">!sef</span></div>
             </div>
           </section>
 

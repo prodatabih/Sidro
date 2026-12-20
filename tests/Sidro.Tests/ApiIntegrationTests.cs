@@ -16,6 +16,7 @@ using Sidro.Core;
 using Sidro.Core.Entities;
 using Sidro.Data;
 using Sidro.Data.Models;
+using Sidro.Mcp;
 
 namespace Sidro.Tests;
 
@@ -59,6 +60,13 @@ public sealed class SidroTestHost : IAsyncDisposable
         };
 
         builder.Services.AddSidroData(dataOptions);
+        builder.Services.AddSingleton(new Sidro.Vault.VaultOptions
+        {
+            VaultDbPath = Path.Combine(tempDir, "sidro-vault.db"),
+            DeviceId = "test"
+        });
+        builder.Services.AddSingleton<Sidro.Vault.VaultStore>();
+        builder.Services.AddSidroMcp();
         builder.Services.AddSingleton(authOptions);
         builder.Services.AddSingleton(new SidroAuthService(authOptions, tempDir));
         builder.Services.AddSingleton<OcrSignal>();
@@ -72,10 +80,12 @@ public sealed class SidroTestHost : IAsyncDisposable
         {
             var db = scope.ServiceProvider.GetRequiredService<SidroDbContext>();
             await SidroDatabaseInitializer.InitializeAsync(db, dataOptions);
+            await app.Services.GetRequiredService<Sidro.Vault.VaultStore>().EnsureInitializedAsync();
         }
 
         app.UseMiddleware<SidroSecurityMiddleware>();
         Sidro.Api.Endpoints.ApiEndpoints.MapSidroApi(app);
+        app.MapMcp("/mcp");
 
         await app.StartAsync();
         return new SidroTestHost(tempDir, app, apiKey);

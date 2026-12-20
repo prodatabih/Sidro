@@ -33,7 +33,7 @@ Pišeš normalnu rečenicu i na bilo kojem mjestu ubaciš kratice:
 | **`!2`** | Normalan prioritet (podrazumijevano). | `Pregledaj fakturu !2` |
 | **`!3`** | Nizak prioritet. | `Sredi arhivu !3` |
 | **`!p`** | Privatna stavka — **blokirana za AI** (`ai_access = deny`). | `Nalaz krvi @sutra !p` |
-| **`!sef`** | Rezervisano za Sef (Faza 6) — tajne se nikad ne snimaju u listu zadataka. | `!sef` |
+| **`!sef`** | Otvara nativni prozor **Sefa** za siguran unos lozinki, kartica i PIN-ova (tajna se nikad ne kuca u ovu liniju). | `!sef` |
 
 **Primjer u jednoj liniji:**  
 `Plati račun Elektroprivreda #računi @petak 14:00 !1`  
@@ -69,3 +69,21 @@ Pišeš normalnu rečenicu i na bilo kojem mjestu ubaciš kratice:
 - **Više riječi:** `racun telekom` pronalazi sve stavke (ili PDF priloge) koje sadrže obje riječi.
 - **Tačna fraza:** stavi pod navodnike, npr. `"broj ugovora 45"`.
 - **Skenirani PDF-ovi:** tekst sa skeniranih računa se automatski izvlači OCR-om u pozadini i postaje pretraživ.
+
+---
+
+## 6. Sef (lozinke, kartice, PIN-ovi)
+
+- **Otvaranje:** ukucaj **`!sef`** u Brzom unosu, ili desni klik na `Sidro · Spusti` (ili tray ikonu) → **Otvori Sef**.
+- **Sigurnost:** Sef radi isključivo u nativnom Windows prozoru (nikad u browseru) nad zasebnom bazom `sidro-vault.db` sa AES-256-GCM enkripcijom i Argon2id zaštitom.
+- **Ključ za oporavak (RK):** prikazuje se samo jednom pri kreiranju — obavezno ga zapiši na papir!
+- **Kopiranje:** kopirana tajna je isključena iz Windows istorije (`Win+V`) i briše se automatski nakon 30 sekundi.
+- **Auto-zaključavanje:** nakon 10 minuta neaktivnosti, pri zaključavanju Windowsa ili uspavljivanju računara.
+
+---
+
+## 7. AI sloj i MCP (opcionalno)
+
+- U **Postavke → AI / MCP konekcije** generišeš token za svoj AI klijent (`http://127.0.0.1:5180/mcp`).
+- AI po defaultu samo **čita dozvoljene stavke i predlaže** (sažetak, kategorije, rok, pod-zadatke). Promjene i pod-zadaci nastaju tek kada ih označiš i potvrdiš u pogledu **Čeka AI potvrdu**.
+- Privatne stavke (`!p`, `Shift`-spuštanje, kategorije bez AI poput *Lično* i *Finansije*) i **Sef** su potpuno nevidljivi AI-ju.

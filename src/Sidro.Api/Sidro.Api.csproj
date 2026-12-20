@@ -3,6 +3,8 @@
   <ItemGroup>
     <ProjectReference Include="..\Sidro.Core\Sidro.Core.csproj" />
     <ProjectReference Include="..\Sidro.Data\Sidro.Data.csproj" />
+    <ProjectReference Include="..\Sidro.Vault\Sidro.Vault.csproj" />
+    <ProjectReference Include="..\Sidro.Mcp\Sidro.Mcp.csproj" />
   </ItemGroup>
 
   <ItemGroup>

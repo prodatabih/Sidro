@@ -10,6 +10,7 @@ public partial class DropZoneWindow : Window
     private readonly Func<List<DroppedPayload>, bool, Task> _onDropFiles;
     private readonly Action _onOpenApp;
     private readonly Action _onQuickCapture;
+    private readonly Action _onOpenVault;
     private readonly Action _onOpenWatchedFolder;
     private readonly Action _onHideDropZone;
     private readonly Action _onExitApp;
@@ -25,6 +26,7 @@ public partial class DropZoneWindow : Window
         Func<List<DroppedPayload>, bool, Task> onDropFiles,
         Action onOpenApp,
         Action onQuickCapture,
+        Action onOpenVault,
         Action onOpenWatchedFolder,
         Action onHideDropZone,
         Action onExitApp)
@@ -33,6 +35,7 @@ public partial class DropZoneWindow : Window
         _onDropFiles = onDropFiles;
         _onOpenApp = onOpenApp;
         _onQuickCapture = onQuickCapture;
+        _onOpenVault = onOpenVault;
         _onOpenWatchedFolder = onOpenWatchedFolder;
         _onHideDropZone = onHideDropZone;
         _onExitApp = onExitApp;
@@ -49,6 +52,7 @@ public partial class DropZoneWindow : Window
 
     private void MenuOpen_Click(object sender, RoutedEventArgs e) => _onOpenApp();
     private void MenuQuickCapture_Click(object sender, RoutedEventArgs e) => _onQuickCapture();
+    private void MenuOpenVault_Click(object sender, RoutedEventArgs e) => _onOpenVault();
     private void MenuWatchedFolder_Click(object sender, RoutedEventArgs e) => _onOpenWatchedFolder();
     private void MenuHideDropZone_Click(object sender, RoutedEventArgs e) => _onHideDropZone();
     private void MenuExit_Click(object sender, RoutedEventArgs e) => _onExitApp();

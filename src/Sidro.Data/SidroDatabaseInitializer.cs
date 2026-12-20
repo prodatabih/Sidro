@@ -187,6 +187,17 @@ public static class SidroDatabaseInitializer
             resolved    INTEGER NOT NULL DEFAULT 0
         );
 
+        CREATE TABLE IF NOT EXISTS ai_connections (
+            id           TEXT PRIMARY KEY,
+            name         TEXT NOT NULL,
+            token_hash   TEXT NOT NULL UNIQUE,
+            scopes       TEXT NOT NULL,
+            created_at   TEXT NOT NULL,
+            expires_at   TEXT NOT NULL,
+            last_used_at TEXT NULL,
+            revoked_at   TEXT NULL
+        );
+
         CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
             item_id UNINDEXED,
             title,

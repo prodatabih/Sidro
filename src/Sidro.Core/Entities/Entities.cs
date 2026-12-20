@@ -157,6 +157,18 @@ public sealed class FailedIngestEntity
     public bool Resolved { get; set; }
 }
 
+public sealed class AiConnectionEntity
+{
+    public string Id { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string TokenHash { get; set; } = string.Empty;
+    public string Scopes { get; set; } = "read,capture,propose";
+    public string CreatedAt { get; set; } = SidroTime.UtcNow();
+    public string ExpiresAt { get; set; } = string.Empty;
+    public string? LastUsedAt { get; set; }
+    public string? RevokedAt { get; set; }
+}
+
 public static class SourceTypes
 {
     public const string Manual = "manual";

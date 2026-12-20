@@ -23,6 +23,8 @@
     <ProjectReference Include="..\..\src\Sidro.Core\Sidro.Core.csproj" />
     <ProjectReference Include="..\..\src\Sidro.Data\Sidro.Data.csproj" />
     <ProjectReference Include="..\..\src\Sidro.Api\Sidro.Api.csproj" />
+    <ProjectReference Include="..\..\src\Sidro.Vault\Sidro.Vault.csproj" />
+    <ProjectReference Include="..\..\src\Sidro.Mcp\Sidro.Mcp.csproj" />
   </ItemGroup>
 
 </Project>

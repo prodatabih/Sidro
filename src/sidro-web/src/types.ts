@@ -132,8 +132,51 @@ export interface SystemStatus {
   pendingOcr: number;
   failedOcr: number;
   failedIngests: number;
+  pendingProposals: number;
   watchedFolder: string;
   watchedFolderEnabled: boolean;
+}
+
+export interface ProposedSubtask {
+  title: string;
+  due_on?: string | null;
+  priority?: number | null;
+}
+
+export interface DecideProposalRequest {
+  rejectAll?: boolean;
+  applySummary?: boolean;
+  applyPriority?: boolean;
+  applyDueOn?: boolean;
+  confirmedCategoryNames?: string[];
+  confirmedSubtaskIndexes?: number[];
+}
+
+export interface AiConnection {
+  id: string;
+  name: string;
+  scopes: string[];
+  allowWrite: boolean;
+  createdAt: string;
+  expiresAt: string;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+  isActive: boolean;
+}
+
+export interface CreatedAiConnectionResponse {
+  connection: AiConnection;
+  token: string;
+  mcpEndpoint: string;
+}
+
+export interface AuditLogEntry {
+  id: number;
+  timestamp: string;
+  eventType: string;
+  actor: string;
+  targetId: string | null;
+  detail: string | null;
 }
 
 export interface FailedIngest {

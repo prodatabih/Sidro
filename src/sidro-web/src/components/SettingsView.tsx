@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Copy, KeyRound, Lock, Plus, Trash2 } from 'lucide-react';
+import { Bot, Copy, KeyRound, Lock, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { api } from '../api';
-import type { Category, PrivacyRule, Status } from '../types';
+import type { AiConnection, AuditLogEntry, Category, CreatedAiConnectionResponse, PrivacyRule, Status } from '../types';
 
 interface Props {
   categories: Category[];
@@ -14,6 +14,11 @@ export function SettingsView({ categories, statuses, onReferenceChanged, onNotif
   const [settings, setSettings] = useState<Record<string, string>>({});
   const [rules, setRules] = useState<PrivacyRule[]>([]);
   const [extKey, setExtKey] = useState<string | null>(null);
+  const [aiConns, setAiConns] = useState<AiConnection[]>([]);
+  const [auditEntries, setAuditEntries] = useState<AuditLogEntry[]>([]);
+  const [newConnName, setNewConnName] = useState('');
+  const [newConnWrite, setNewConnWrite] = useState(false);
+  const [createdMcp, setCreatedMcp] = useState<CreatedAiConnectionResponse | null>(null);
 
   // New category form
   const [catName, setCatName] = useState('');
@@ -31,9 +36,16 @@ export function SettingsView({ categories, statuses, onReferenceChanged, onNotif
   const [ruleAccess, setRuleAccess] = useState<'allow' | 'deny'>('deny');
 
   const loadExtra = async () => {
-    const [s, r] = await Promise.all([api.getSettings(), api.listPrivacyRules()]);
+    const [s, r, c, a] = await Promise.all([
+      api.getSettings(),
+      api.listPrivacyRules(),
+      api.listAiConnections(),
+      api.getAuditLog(30),
+    ]);
     setSettings(s);
     setRules(r);
+    setAiConns(c);
+    setAuditEntries(a);
   };
 
   useEffect(() => {
@@ -425,6 +437,177 @@ export function SettingsView({ categories, statuses, onReferenceChanged, onNotif
               </button>
             </>
           )}
+        </div>
+      </div>
+
+      {/* AI / MCP Connections (Phase 5) */}
+      <div className="settings-section">
+        <h2 style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+          <Bot size={16} color="var(--accent)" /> AI / MCP konekcije
+        </h2>
+        <p style={{ margin: '0 0 12px', fontSize: 12.5, color: 'var(--text-muted)' }}>
+          Endpoint za AI klijente (Claude Desktop, Cursor i sl.):{' '}
+          <code>{window.location.origin}/mcp</code> (Streamable HTTP, Bearer token, 60 poziva/min, važi 90 dana).
+          Novi token po defaultu dobija <code>read, capture, propose</code> — bez direktnih izmjena dok ne uključiš <code>write</code>.
+        </p>
+
+        <form
+          className="inline-form"
+          style={{ marginBottom: 14 }}
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!newConnName.trim()) return;
+            try {
+              const created = await api.createAiConnection({
+                name: newConnName.trim(),
+                allowWrite: newConnWrite,
+              });
+              setCreatedMcp(created);
+              setNewConnName('');
+              setNewConnWrite(false);
+              await loadExtra();
+              onNotify('MCP token generisan — sačuvaj ga odmah, prikazuje se samo jednom.');
+            } catch (err) {
+              onNotify(err instanceof Error ? err.message : 'Greška pri kreiranju tokena.');
+            }
+          }}
+        >
+          <input
+            className="input-control"
+            placeholder="Naziv AI klijenta (npr. Claude Desktop)…"
+            value={newConnName}
+            onChange={(e) => setNewConnName(e.target.value)}
+            style={{ flex: 1, minWidth: 200 }}
+          />
+          <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12.5 }}>
+            <input
+              type="checkbox"
+              checked={newConnWrite}
+              onChange={(e) => setNewConnWrite(e.target.checked)}
+            />
+            Dozvoli direktne izmjene (write)
+          </label>
+          <button type="submit" className="btn btn-sm btn-primary">
+            <Plus size={14} /> Novi MCP token
+          </button>
+        </form>
+
+        {createdMcp && (
+          <div className="proposal-card" style={{ marginBottom: 14 }}>
+            <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 6 }}>
+              Token za “{createdMcp.connection.name}” (prikazuje se SAMO JEDNOM):
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <code
+                style={{
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: 11.5,
+                  background: '#fff',
+                  padding: '6px 10px',
+                  borderRadius: 6,
+                  border: '1px solid var(--border)',
+                  wordBreak: 'break-all',
+                }}
+              >
+                {createdMcp.token}
+              </code>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={() => {
+                  void navigator.clipboard.writeText(createdMcp.token);
+                  onNotify('MCP token kopiran.');
+                }}
+              >
+                <Copy size={13} /> Kopiraj token
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="settings-list">
+          {aiConns.length === 0 && (
+            <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+              Nema kreiranih MCP tokena. Sidro radi potpuno i bez AI klijenta.
+            </div>
+          )}
+          {aiConns.map((conn) => (
+            <div key={conn.id} className="settings-row">
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <strong>{conn.name}</strong>
+                  {conn.isActive ? (
+                    <span className="cat-chip">{conn.scopes.join(', ')}</span>
+                  ) : (
+                    <span className="private-chip">Opozvan / Istekao</span>
+                  )}
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 }}>
+                  Važi do: {new Date(conn.expiresAt).toLocaleDateString('bs-BA')}
+                  {conn.lastUsedAt
+                    ? ` · Zadnja upotreba: ${new Date(conn.lastUsedAt).toLocaleString('bs-BA')}`
+                    : ' · Nije još korišten'}
+                </div>
+              </div>
+              {conn.isActive && (
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={async () => {
+                      await api.updateAiConnection(conn.id, !conn.allowWrite);
+                      await loadExtra();
+                      onNotify(conn.allowWrite ? 'Dozvola write isključena.' : 'Dozvola write uključena.');
+                    }}
+                  >
+                    {conn.allowWrite ? 'Isključi write' : 'Uključi write'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    title="Opozovi token"
+                    onClick={async () => {
+                      await api.revokeAiConnection(conn.id);
+                      await loadExtra();
+                      onNotify('MCP token opozvan.');
+                    }}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Audit Log (Zero content) */}
+      <div className="settings-section">
+        <h2 style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+          <ShieldCheck size={16} color="var(--accent)" /> Dnevnik AI i sigurnosnih događaja
+        </h2>
+        <p style={{ margin: '0 0 12px', fontSize: 12.5, color: 'var(--text-muted)' }}>
+          Bilježi pozive MCP alata, izdavanje tokena i otključavanja Sefa — bez ikakvog sadržaja stavki ili tajni.
+        </p>
+        <div className="settings-list">
+          {auditEntries.length === 0 && (
+            <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>Još nema zabilježenih događaja.</div>
+          )}
+          {auditEntries.map((entry) => (
+            <div key={entry.id} className="settings-row" style={{ fontSize: 12.5 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span className="cat-chip">{entry.eventType}</span>
+                <strong>{entry.detail ?? '—'}</strong>
+                <span style={{ color: 'var(--text-muted)' }}>({entry.actor})</span>
+                {entry.targetId && (
+                  <code style={{ fontSize: 11, color: 'var(--text-muted)' }}>{entry.targetId.slice(0, 12)}…</code>
+                )}
+              </div>
+              <span style={{ fontSize: 11.5, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
+                {new Date(entry.timestamp).toLocaleString('bs-BA')}
+              </span>
+            </div>
+          ))}
         </div>
       </div>
     </div>

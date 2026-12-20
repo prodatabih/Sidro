@@ -23,6 +23,7 @@ public sealed class SidroDbContext : DbContext
     public DbSet<AuditLogEntity> AuditLogs => Set<AuditLogEntity>();
     public DbSet<SettingEntity> Settings => Set<SettingEntity>();
     public DbSet<FailedIngestEntity> FailedIngests => Set<FailedIngestEntity>();
+    public DbSet<AiConnectionEntity> AiConnections => Set<AiConnectionEntity>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -197,6 +198,20 @@ public sealed class SidroDbContext : DbContext
             e.Property(x => x.IsPrivate).HasColumnName("is_private");
             e.Property(x => x.CreatedAt).HasColumnName("created_at").IsRequired();
             e.Property(x => x.Resolved).HasColumnName("resolved");
+        });
+
+        modelBuilder.Entity<AiConnectionEntity>(e =>
+        {
+            e.ToTable("ai_connections");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Id).HasColumnName("id");
+            e.Property(x => x.Name).HasColumnName("name").IsRequired();
+            e.Property(x => x.TokenHash).HasColumnName("token_hash").IsRequired();
+            e.Property(x => x.Scopes).HasColumnName("scopes").IsRequired();
+            e.Property(x => x.CreatedAt).HasColumnName("created_at").IsRequired();
+            e.Property(x => x.ExpiresAt).HasColumnName("expires_at").IsRequired();
+            e.Property(x => x.LastUsedAt).HasColumnName("last_used_at");
+            e.Property(x => x.RevokedAt).HasColumnName("revoked_at");
         });
     }
 

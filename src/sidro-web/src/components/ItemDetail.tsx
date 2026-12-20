@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   Download,
@@ -10,11 +10,12 @@ import {
   Plus,
   RefreshCw,
   Shield,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
 import { api } from '../api';
-import type { Category, ItemDetail as ItemDetailType, Status } from '../types';
+import type { Category, ItemDetail as ItemDetailType, ProposedSubtask, Status } from '../types';
 
 interface Props {
   item: ItemDetailType;
@@ -32,6 +33,16 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function parseJsonArray<T>(raw: string | undefined | null): T[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 export function ItemDetail({
   item,
   statuses,
@@ -46,11 +57,62 @@ export function ItemDetail({
   const [newSubtask, setNewSubtask] = useState('');
   const [saving, setSaving] = useState(false);
 
+  // Proposal selective confirmation state (AC-14)
+  const proposedCategories = useMemo(
+    () => parseJsonArray<string>(item.pendingProposal?.categoriesJson),
+    [item.pendingProposal?.categoriesJson]
+  );
+  const proposedSubtasks = useMemo(
+    () => parseJsonArray<ProposedSubtask>(item.pendingProposal?.subtasksJson),
+    [item.pendingProposal?.subtasksJson]
+  );
+
+  const [applySummary, setApplySummary] = useState(true);
+  const [applyPriority, setApplyPriority] = useState(true);
+  const [applyDueOn, setApplyDueOn] = useState(true);
+  const [checkedCats, setCheckedCats] = useState<string[]>([]);
+  const [checkedSubIdx, setCheckedSubIdx] = useState<number[]>([]);
+  const [decidingProposal, setDecidingProposal] = useState(false);
+
   useEffect(() => {
     setTitle(item.title);
     setBody(item.body);
     setNewSubtask('');
   }, [item.id, item.title, item.body]);
+
+  useEffect(() => {
+    setApplySummary(true);
+    setApplyPriority(true);
+    setApplyDueOn(true);
+    setCheckedCats(proposedCategories);
+    setCheckedSubIdx(proposedSubtasks.map((_, idx) => idx));
+  }, [item.pendingProposal?.id, proposedCategories, proposedSubtasks]);
+
+  const handleDecideProposal = async (rejectAll: boolean) => {
+    if (!item.pendingProposal) return;
+    setDecidingProposal(true);
+    try {
+      const res = await api.decideProposal(item.pendingProposal.id, {
+        rejectAll,
+        applySummary,
+        applyPriority,
+        applyDueOn,
+        confirmedCategoryNames: checkedCats,
+        confirmedSubtaskIndexes: checkedSubIdx,
+      });
+      onUpdated(res.item);
+      if (rejectAll) {
+        onNotify('AI prijedlog odbijen.');
+      } else {
+        const subMsg = res.subtasksCreated > 0 ? ` (+${res.subtasksCreated} pod-zadataka)` : '';
+        onNotify(`AI prijedlog primijenjen${subMsg}.`);
+      }
+    } catch (e) {
+      onNotify(e instanceof Error ? e.message : 'Greška pri potvrdi prijedloga.');
+    } finally {
+      setDecidingProposal(false);
+    }
+  };
 
   const patch = async (payload: Parameters<typeof api.updateItem>[1]) => {
     setSaving(true);
@@ -145,7 +207,9 @@ export function ItemDetail({
               ? 'Mail'
               : item.sourceType === 'pdf'
                 ? 'PDF dokument'
-                : 'Bilješka / Zadatak'}
+                : item.sourceType === 'ai'
+                  ? 'AI unos'
+                  : 'Bilješka / Zadatak'}
             {saving ? ' · Čuvanje…' : ''}
           </span>
         </div>
@@ -182,6 +246,146 @@ export function ItemDetail({
             }
           }}
         />
+
+        {/* Pending AI Proposal Card (per-field & per-subtask confirmation, AC-14) */}
+        {item.pendingProposal && (
+          <div className="proposal-card">
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, color: 'var(--accent)' }}>
+                <Sparkles size={15} /> AI prijedlog ({item.pendingProposal.origin})
+              </div>
+              <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>Označi šta prihvataš</span>
+            </div>
+
+            {item.pendingProposal.summary && (
+              <label className="proposal-check-row">
+                <input
+                  type="checkbox"
+                  checked={applySummary}
+                  onChange={(e) => setApplySummary(e.target.checked)}
+                />
+                <span>
+                  <strong>Sažetak:</strong> {item.pendingProposal.summary}
+                </span>
+              </label>
+            )}
+
+            {item.pendingProposal.priority !== null && (
+              <label className="proposal-check-row">
+                <input
+                  type="checkbox"
+                  checked={applyPriority}
+                  onChange={(e) => setApplyPriority(e.target.checked)}
+                />
+                <span>
+                  <strong>Prioritet:</strong>{' '}
+                  {item.pendingProposal.priority === 1
+                    ? '!1 Visok'
+                    : item.pendingProposal.priority === 3
+                      ? '!3 Nizak'
+                      : '!2 Normalan'}
+                </span>
+              </label>
+            )}
+
+            {item.pendingProposal.dueOn && (
+              <label className="proposal-check-row">
+                <input
+                  type="checkbox"
+                  checked={applyDueOn}
+                  onChange={(e) => setApplyDueOn(e.target.checked)}
+                />
+                <span>
+                  <strong>Rok:</strong> {item.pendingProposal.dueOn}
+                </span>
+              </label>
+            )}
+
+            {proposedCategories.length > 0 && (
+              <div style={{ marginTop: 6 }}>
+                <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-muted)', marginBottom: 4 }}>
+                  Predložene kategorije:
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                  {proposedCategories.map((catName) => {
+                    const checked = checkedCats.includes(catName);
+                    return (
+                      <label key={catName} className="proposal-chip-check">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) =>
+                            setCheckedCats((prev) =>
+                              e.target.checked ? [...prev, catName] : prev.filter((x) => x !== catName)
+                            )
+                          }
+                        />
+                        <span>#{catName}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {proposedSubtasks.length > 0 && (
+              <div style={{ marginTop: 8 }}>
+                <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-muted)', marginBottom: 4 }}>
+                  Predloženi pod-zadaci ({checkedSubIdx.length}/{proposedSubtasks.length}):
+                </div>
+                {proposedSubtasks.map((sub, idx) => {
+                  const checked = checkedSubIdx.includes(idx);
+                  return (
+                    <label key={idx} className="proposal-check-row">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) =>
+                          setCheckedSubIdx((prev) =>
+                            e.target.checked ? [...prev, idx] : prev.filter((x) => x !== idx)
+                          )
+                        }
+                      />
+                      <span>
+                        {sub.title}
+                        {sub.due_on ? ` (@${sub.due_on})` : ''}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+
+            <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={decidingProposal}
+                onClick={() => void handleDecideProposal(false)}
+              >
+                <Check size={13} /> Potvrdi označeno
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={decidingProposal}
+                onClick={() => void handleDecideProposal(true)}
+              >
+                Odbij
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Accepted AI Summary */}
+        {item.aiSummary && (
+          <div className="email-meta-card" style={{ borderLeft: '3px solid var(--accent)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, fontWeight: 600, color: 'var(--accent)' }}>
+              <Sparkles size={13} /> AI sažetak
+            </div>
+            <div style={{ fontSize: 13 }}>{item.aiSummary}</div>
+          </div>
+        )}
 
         {item.sourceType === 'email' && (
           <div className="email-meta-card">

@@ -4,6 +4,7 @@ using Sidro.Api.Endpoints;
 using Sidro.Api.Security;
 using Sidro.Api.Services;
 using Sidro.Data;
+using Sidro.Mcp;
 
 namespace Sidro.Api;
 
@@ -66,6 +67,13 @@ public static class SidroApiHost
         }
 
         builder.Services.AddSidroData(dataOptions);
+        builder.Services.AddSingleton(new Sidro.Vault.VaultOptions
+        {
+            VaultDbPath = Path.Combine(dataOptions.DataDirectory, "sidro-vault.db"),
+            DeviceId = "local"
+        });
+        builder.Services.AddSingleton<Sidro.Vault.VaultStore>();
+        builder.Services.AddSidroMcp();
         builder.Services.AddSingleton(authOptions);
         builder.Services.AddSingleton(sp => new SidroAuthService(authOptions, dataOptions.DataDirectory));
         builder.Services.AddSingleton<OcrSignal>();
@@ -107,6 +115,9 @@ public static class SidroApiHost
             var db = scope.ServiceProvider.GetRequiredService<SidroDbContext>();
             SidroDatabaseInitializer.InitializeAsync(db, dataOptions).GetAwaiter().GetResult();
 
+            var vaultStore = app.Services.GetRequiredService<Sidro.Vault.VaultStore>();
+            vaultStore.EnsureInitializedAsync().GetAwaiter().GetResult();
+
             var refs = scope.ServiceProvider.GetRequiredService<ReferenceRepository>();
             var settings = refs.GetSettingsAsync().GetAwaiter().GetResult();
             if (settings.TryGetValue("ext_token_hash", out var extHash))
@@ -120,6 +131,7 @@ public static class SidroApiHost
         app.UseMiddleware<SidroSecurityMiddleware>();
 
         app.MapSidroApi();
+        app.MapMcp("/mcp");
 
         // Serve static React Web UI if present
         var webRoot = hostConfig.WebRootPath

@@ -13,6 +13,7 @@ using Sidro.Data;
 using Sidro.Data.Models;
 using Sidro.Tray.Services;
 using Sidro.Tray.Windows;
+using Sidro.Vault;
 using Forms = System.Windows.Forms;
 
 namespace Sidro.Tray;
@@ -31,6 +32,9 @@ public partial class App : System.Windows.Application
     private QuickCaptureWindow? _quickCapture;
     private DropZoneWindow? _dropZone;
     private ToastWindow? _toast;
+    private VaultSession? _vaultSession;
+    private SecureClipboardHelper? _secureClipboard;
+    private VaultWindow? _vaultWindow;
     private Forms.ToolStripMenuItem? _captureMenuItem;
     private Forms.ToolStripMenuItem? _dropZoneMenuItem;
     private Forms.ToolStripMenuItem? _autoStartMenuItem;
@@ -77,12 +81,18 @@ public partial class App : System.Windows.Application
             _webApp = SidroApiHost.Build(e.Args, config);
             _webAppTask = _webApp.StartAsync();
 
+            var vaultStore = _webApp.Services.GetRequiredService<VaultStore>();
+            _vaultSession = new VaultSession(vaultStore, "tray");
+            _secureClipboard = new SecureClipboardHelper();
+            _vaultWindow = new VaultWindow(_vaultSession, _secureClipboard, RecordVaultUnlockAudit);
+
             _toast = new ToastWindow();
             _quickCapture = new QuickCaptureWindow(HandleQuickCaptureAsync, HandleDropPayloadsAsync);
             _dropZone = new DropZoneWindow(
                 HandleDropPayloadsAsync,
                 OpenWebUi,
                 () => _quickCapture?.OpenCentered(),
+                () => OpenVault(focusNewEntry: false),
                 OpenWatchedFolder,
                 () =>
                 {
@@ -121,6 +131,10 @@ public partial class App : System.Windows.Application
         _captureMenuItem = new Forms.ToolStripMenuItem("Brzi unos (Ctrl+Alt+Space)");
         _captureMenuItem.Click += (_, _) => Dispatcher.Invoke(() => _quickCapture?.OpenCentered());
         menu.Items.Add(_captureMenuItem);
+
+        var vaultItem = new Forms.ToolStripMenuItem("Otvori Sef");
+        vaultItem.Click += (_, _) => OpenVault(focusNewEntry: false);
+        menu.Items.Add(vaultItem);
 
         menu.Items.Add(new Forms.ToolStripSeparator());
 
@@ -231,9 +245,46 @@ public partial class App : System.Windows.Application
         _dropZone?.UpdateHotkeyLabel(activeHotkey);
     }
 
+    private void OpenVault(bool focusNewEntry)
+    {
+        Dispatcher.Invoke(async () =>
+        {
+            if (_vaultWindow != null)
+            {
+                await _vaultWindow.OpenAsync(focusNewEntry);
+            }
+        });
+    }
+
+    private void RecordVaultUnlockAudit()
+    {
+        if (_webApp == null) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var scope = _webApp.Services.CreateScope();
+                var refs = scope.ServiceProvider.GetRequiredService<ReferenceRepository>();
+                await refs.WriteAuditAsync("vault_unlock", "tray", null, null);
+            }
+            catch
+            {
+                // Ignore audit errors on background thread
+            }
+        });
+    }
+
     private async Task HandleQuickCaptureAsync(string rawLine)
     {
         if (_webApp == null) return;
+
+        // Intercept !sef before parser/DB so no secret ever touches QuickCaptureParser, sidro.db, or logs
+        if (ContainsVaultToken(rawLine))
+        {
+            OpenVault(focusNewEntry: true);
+            return;
+        }
+
         try
         {
             using var scope = _webApp.Services.CreateScope();
@@ -255,7 +306,7 @@ public partial class App : System.Windows.Application
             Dispatcher.Invoke(() =>
             {
                 if (openVault)
-                    _toast?.ShowMessage("Sef (!sef) stiže u Fazi 6 — tajna nije snimljena u zadatke.", 2400);
+                    OpenVault(focusNewEntry: true);
                 else
                     _toast?.ShowMessage("Sačuvano", 1300);
             });
@@ -264,6 +315,12 @@ public partial class App : System.Windows.Application
         {
             Dispatcher.Invoke(() => _toast?.ShowMessage($"Greška: {ex.Message}", 2600));
         }
+    }
+
+    private static bool ContainsVaultToken(string rawLine)
+    {
+        var tokens = rawLine.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        return tokens.Any(t => string.Equals(t, "!sef", StringComparison.OrdinalIgnoreCase));
     }
 
     private async Task HandleDropPayloadsAsync(List<DroppedPayload> payloads, bool isPrivate)
@@ -437,6 +494,9 @@ public partial class App : System.Windows.Application
             _notifyIcon.Visible = false;
             _notifyIcon.Dispose();
         }
+        _vaultWindow?.ForceClose();
+        _vaultSession?.Dispose();
+        _secureClipboard?.Dispose();
         _dropZone?.Close();
         _quickCapture?.Close();
         _toast?.Close();

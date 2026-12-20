@@ -1,5 +1,9 @@
 import type {
+  AiConnection,
+  AuditLogEntry,
   Category,
+  CreatedAiConnectionResponse,
+  DecideProposalRequest,
   FailedIngestsResponse,
   IngestFileResponse,
   ItemDetail,
@@ -198,4 +202,26 @@ export const api = {
     }),
   dismissFailedIngest: (id: string) =>
     request<void>(`/api/failed-ingests/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  decideProposal: (proposalId: string, payload: DecideProposalRequest) =>
+    request<{ subtasksCreated: number; item: ItemDetail }>(`/api/proposals/${encodeURIComponent(proposalId)}/decide`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  listAiConnections: () => request<AiConnection[]>('/api/ai-connections'),
+  createAiConnection: (payload: { name: string; allowWrite: boolean }) =>
+    request<CreatedAiConnectionResponse>('/api/ai-connections', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateAiConnection: (id: string, allowWrite: boolean) =>
+    request<AiConnection>(`/api/ai-connections/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ allowWrite }),
+    }),
+  revokeAiConnection: (id: string) =>
+    request<void>(`/api/ai-connections/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  getAuditLog: (limit = 40) => request<AuditLogEntry[]>(`/api/audit-log?limit=${limit}`),
 };

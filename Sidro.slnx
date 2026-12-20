@@ -3,7 +3,9 @@
     <Project Path="src/Sidro.Api/Sidro.Api.csproj" />
     <Project Path="src/Sidro.Core/Sidro.Core.csproj" />
     <Project Path="src/Sidro.Data/Sidro.Data.csproj" />
+    <Project Path="src/Sidro.Mcp/Sidro.Mcp.csproj" />
     <Project Path="src/Sidro.Tray/Sidro.Tray.csproj" />
+    <Project Path="src/Sidro.Vault/Sidro.Vault.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Sidro.Tests/Sidro.Tests.csproj" />

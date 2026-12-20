@@ -17,6 +17,7 @@ import {
   Plus,
   Search,
   Settings,
+  Sparkles,
   Upload,
   X,
 } from 'lucide-react';
@@ -30,6 +31,7 @@ import type { Category, ItemDetail as ItemDetailType, ItemListEntry, Status, Sys
 
 type NavView =
   | { kind: 'inbox' }
+  | { kind: 'proposals' }
   | { kind: 'today' }
   | { kind: 'overdue' }
   | { kind: 'week' }
@@ -173,6 +175,8 @@ export function App() {
 
       if (view.kind === 'inbox' && defaultStatus) {
         params.statusId = defaultStatus.id;
+      } else if (view.kind === 'proposals') {
+        params.hasPendingProposal = true;
       } else if (view.kind === 'today') {
         params.due = 'today';
       } else if (view.kind === 'overdue') {
@@ -256,7 +260,7 @@ export function App() {
     try {
       const res = await api.createItem({ rawLine: raw });
       if ('openVault' in res && res.openVault) {
-        showToast('Sef (!sef) stiže u Fazi 6 — tajne se nikad ne snimaju u listu zadataka.');
+        showToast('Sef se otvara u nativnom prozoru: koristi !sef u brzom unosu ili desni klik na Sidro → Otvori Sef.');
         setCaptureInput('');
         return;
       }
@@ -482,6 +486,7 @@ export function App() {
     if (debouncedQuery) return `Pretraga: “${debouncedQuery}”`;
     switch (view.kind) {
       case 'inbox': return 'Inbox';
+      case 'proposals': return 'Čeka AI potvrdu';
       case 'today': return 'Danas';
       case 'overdue': return 'Zakašnjelo';
       case 'week': return 'Ova sedmica';
@@ -532,6 +537,18 @@ export function App() {
             onClick={() => setView({ kind: 'inbox' })}
           >
             <Inbox size={15} /> Inbox
+          </button>
+          <button
+            type="button"
+            className={`nav-item ${view.kind === 'proposals' ? 'active' : ''}`}
+            onClick={() => setView({ kind: 'proposals' })}
+          >
+            <Sparkles size={15} /> Čeka AI potvrdu
+            {sysStatus && sysStatus.pendingProposals > 0 && (
+              <span className="nav-badge-alert" style={{ background: 'var(--accent)' }}>
+                {sysStatus.pendingProposals}
+              </span>
+            )}
           </button>
           <button
             type="button"
@@ -862,6 +879,11 @@ export function App() {
                                 {c.name}
                               </span>
                             ))}
+                            {entry.hasPendingProposal && (
+                              <span className="proposal-badge">
+                                <Sparkles size={10} /> Čeka potvrdu
+                              </span>
+                            )}
                             {entry.aiAccess === 'deny' && (
                               <span className="private-chip">
                                 <Lock size={10} /> Privatno

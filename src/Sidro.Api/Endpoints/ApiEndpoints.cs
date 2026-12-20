@@ -89,6 +89,13 @@ public static class ApiEndpoints
             var failedIngests = await db.FailedIngests.AsNoTracking()
                 .CountAsync(f => !f.Resolved, ct);
 
+            var pendingProposals = await (
+                from p in db.AiProposals.AsNoTracking()
+                join i in db.Items.AsNoTracking() on p.ItemId equals i.Id
+                where !p.IsDeleted && !i.IsDeleted && p.State == ProposalStates.Pending
+                select p.Id
+            ).CountAsync(ct);
+
             var settings = await refs.GetSettingsAsync(ct);
 
             return Results.Ok(new
@@ -98,6 +105,7 @@ public static class ApiEndpoints
                 pendingOcr,
                 failedOcr,
                 failedIngests,
+                pendingProposals,
                 watchedFolder = settings.GetValueOrDefault("watched_folder", ""),
                 watchedFolderEnabled = settings.GetValueOrDefault("watched_folder_enabled", "true") == "true"
             });
@@ -666,6 +674,196 @@ public static class ApiEndpoints
             }
             return Results.NoContent();
         });
+
+        // --- AI Proposals (Phase 5) ---
+        api.MapGet("/proposals", async (string? state, Sidro.Mcp.ProposalService proposals, CancellationToken ct) =>
+            Results.Ok(await proposals.ListAsync(state, ct)));
+
+        api.MapPost("/proposals/{id}/decide", async (
+            string id,
+            Sidro.Mcp.DecideProposalRequest req,
+            Sidro.Mcp.ProposalService proposals,
+            ItemRepository items,
+            CancellationToken ct) =>
+        {
+            try
+            {
+                var result = await proposals.DecideAsync(id, req, ct);
+                if (result == null)
+                    return Results.Json(new { code = "not_found", message = "Prijedlog nije pronađen." }, statusCode: StatusCodes.Status404NotFound);
+
+                var updatedItem = await items.GetDetailAsync(result.Proposal.ItemId, ct);
+                return Results.Ok(new
+                {
+                    proposal = result.Proposal,
+                    subtasksCreated = result.SubtasksCreated,
+                    item = updatedItem
+                });
+            }
+            catch (InvalidOperationException ex)
+            {
+                return Results.Json(new { code = "conflict", message = ex.Message }, statusCode: StatusCodes.Status409Conflict);
+            }
+            catch (KeyNotFoundException ex)
+            {
+                return Results.Json(new { code = "not_found", message = ex.Message }, statusCode: StatusCodes.Status404NotFound);
+            }
+        });
+
+        // --- AI / MCP Connections (Phase 5) ---
+        api.MapGet("/ai-connections", async (Sidro.Mcp.AiConnectionService conns, CancellationToken ct) =>
+            Results.Ok(await conns.ListAsync(ct)));
+
+        api.MapPost("/ai-connections", async (
+            CreateAiConnectionRequest req,
+            Sidro.Mcp.AiConnectionService conns,
+            ReferenceRepository refs,
+            HttpContext ctx,
+            CancellationToken ct) =>
+        {
+            try
+            {
+                var created = await conns.CreateAsync(req.Name ?? "", req.AllowWrite ?? false, ct);
+                await refs.WriteAuditAsync("mcp_token_created", "local", created.Connection.Id, created.Connection.Name, ct);
+                var mcpEndpoint = $"{ctx.Request.Scheme}://{ctx.Request.Host}/mcp";
+                return Results.Created($"/api/ai-connections/{created.Connection.Id}", new
+                {
+                    connection = created.Connection,
+                    token = created.PlainToken,
+                    mcpEndpoint
+                });
+            }
+            catch (ArgumentException ex)
+            {
+                return Results.Json(new { code = "validation_error", message = ex.Message }, statusCode: StatusCodes.Status400BadRequest);
+            }
+        });
+
+        api.MapPatch("/ai-connections/{id}", async (
+            string id,
+            UpdateAiConnectionRequest req,
+            Sidro.Mcp.AiConnectionService conns,
+            ReferenceRepository refs,
+            CancellationToken ct) =>
+        {
+            var updated = await conns.UpdateWriteScopeAsync(id, req.AllowWrite, ct);
+            if (updated == null)
+                return Results.Json(new { code = "not_found", message = "AI konekcija nije pronađena." }, statusCode: StatusCodes.Status404NotFound);
+
+            await refs.WriteAuditAsync("mcp_token_updated", "local", id, req.AllowWrite ? "write:on" : "write:off", ct);
+            return Results.Ok(updated);
+        });
+
+        api.MapDelete("/ai-connections/{id}", async (
+            string id,
+            Sidro.Mcp.AiConnectionService conns,
+            ReferenceRepository refs,
+            CancellationToken ct) =>
+        {
+            var revoked = await conns.RevokeAsync(id, ct);
+            if (!revoked)
+                return Results.Json(new { code = "not_found", message = "AI konekcija nije pronađena." }, statusCode: StatusCodes.Status404NotFound);
+
+            await refs.WriteAuditAsync("mcp_token_revoked", "local", id, null, ct);
+            return Results.NoContent();
+        });
+
+        // --- Audit Log (Phase 5 & 6, zero content/secrets) ---
+        api.MapGet("/audit-log", async (int? limit, SidroDbContext db, CancellationToken ct) =>
+        {
+            var take = Math.Clamp(limit ?? 50, 1, 200);
+            var rows = await db.AuditLogs.AsNoTracking()
+                .OrderByDescending(a => a.Id)
+                .Take(take)
+                .ToListAsync(ct);
+            return Results.Ok(rows);
+        });
+
+        // --- Vault Ciphertext API (Phase 6 — strictly ciphertext only, zero plaintext/keys on server) ---
+        api.MapGet("/vault/meta", async (Sidro.Vault.VaultStore vault, CancellationToken ct) =>
+        {
+            var meta = await vault.GetMetaAsync(ct);
+            return meta == null
+                ? Results.Json(new { code = "not_found", message = "Sef još nije kreiran." }, statusCode: StatusCodes.Status404NotFound)
+                : Results.Ok(meta);
+        });
+
+        api.MapPut("/vault/meta", async (Sidro.Vault.VaultMetaRecord meta, Sidro.Vault.VaultStore vault, CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(meta.Salt) ||
+                string.IsNullOrWhiteSpace(meta.WrappedVkPassword) ||
+                string.IsNullOrWhiteSpace(meta.WrappedVkRecovery))
+            {
+                return Results.Json(new { code = "validation_error", message = "Nedostaju obavezni šifrovani meta podaci Sefa." },
+                    statusCode: StatusCodes.Status400BadRequest);
+            }
+
+            var now = SidroTime.UtcNow();
+            meta.Id = "vault";
+            if (string.IsNullOrWhiteSpace(meta.Kdf)) meta.Kdf = "argon2id";
+            if (string.IsNullOrWhiteSpace(meta.CreatedAt)) meta.CreatedAt = now;
+            meta.UpdatedAt = now;
+            if (string.IsNullOrWhiteSpace(meta.UpdatedBy)) meta.UpdatedBy = "api";
+
+            var saved = await vault.SaveMetaAsync(meta, rejectDifferentExisting: true, ct);
+            if (!saved)
+            {
+                return Results.Json(new { code = "vault_meta_conflict", message = "Već postoji drugi Sef. Prvo povuci postojeći Sef." },
+                    statusCode: StatusCodes.Status409Conflict);
+            }
+
+            return Results.Ok(meta);
+        });
+
+        api.MapGet("/vault/items", async (Sidro.Vault.VaultStore vault, CancellationToken ct) =>
+            Results.Ok(await vault.GetItemsAsync(includeDeleted: false, ct)));
+
+        api.MapPost("/vault/items", async (Sidro.Vault.VaultItemCipherRecord item, Sidro.Vault.VaultStore vault, CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(item.PayloadEncrypted) || string.IsNullOrWhiteSpace(item.Nonce))
+            {
+                return Results.Json(new { code = "validation_error", message = "Šifrat i nonce su obavezni." },
+                    statusCode: StatusCodes.Status400BadRequest);
+            }
+
+            var now = SidroTime.UtcNow();
+            if (string.IsNullOrWhiteSpace(item.Id)) item.Id = SidroIds.NewManualId();
+            if (string.IsNullOrWhiteSpace(item.CreatedAt)) item.CreatedAt = now;
+            item.UpdatedAt = now;
+            if (string.IsNullOrWhiteSpace(item.UpdatedBy)) item.UpdatedBy = "api";
+            item.IsDeleted = false;
+            item.Dirty = true;
+
+            await vault.UpsertItemAsync(item, ct);
+            return Results.Created($"/api/vault/items/{item.Id}", item);
+        });
+
+        api.MapPut("/vault/items/{id}", async (string id, Sidro.Vault.VaultItemCipherRecord item, Sidro.Vault.VaultStore vault, CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(item.PayloadEncrypted) || string.IsNullOrWhiteSpace(item.Nonce))
+            {
+                return Results.Json(new { code = "validation_error", message = "Šifrat i nonce su obavezni." },
+                    statusCode: StatusCodes.Status400BadRequest);
+            }
+
+            var now = SidroTime.UtcNow();
+            item.Id = id;
+            if (string.IsNullOrWhiteSpace(item.CreatedAt)) item.CreatedAt = now;
+            item.UpdatedAt = now;
+            if (string.IsNullOrWhiteSpace(item.UpdatedBy)) item.UpdatedBy = "api";
+            item.Dirty = true;
+
+            await vault.UpsertItemAsync(item, ct);
+            return Results.Ok(item);
+        });
+
+        api.MapDelete("/vault/items/{id}", async (string id, Sidro.Vault.VaultStore vault, CancellationToken ct) =>
+        {
+            var deleted = await vault.SoftDeleteItemAsync(id, "api", ct);
+            return deleted
+                ? Results.NoContent()
+                : Results.Json(new { code = "not_found", message = "Zapis u Sefu nije pronađen." }, statusCode: StatusCodes.Status404NotFound);
+        });
     }
 
     public sealed record ExchangeCodeRequest(string? Code);
@@ -699,4 +897,6 @@ public static class ApiEndpoints
     public sealed record CategoryWriteRequest(string? Name, string? Color, bool? AllowAi, string? ParentId, int? SortOrder);
     public sealed record StatusWriteRequest(string? Name, string? Color, bool? IsDefault, bool? IsClosed, int? SortOrder);
     public sealed record PrivacyRuleRequest(string? MatchType, string? Pattern, string? AiAccess);
+    public sealed record CreateAiConnectionRequest(string? Name, bool? AllowWrite);
+    public sealed record UpdateAiConnectionRequest(bool AllowWrite);
 }
