@@ -1,51 +1,127 @@
 // Runs inside the active Gmail or Outlook Web tab (MAIN world).
-// Extracts message identifiers, candidate raw .eml URLs, DOM metadata, and direct attachment download URLs.
-// Actual network fetches happen in background.js (CORS-exempt via host_permissions) so cross-origin
-// redirects to mail-attachment.googleusercontent.com succeed reliably with user cookies.
+// Uses verified Gmail download URLs (?view=att&th=...&attid=0&disp=comp&safe=1&zw&cacheCounter=...)
+// which do NOT require ik and fetch the complete raw .eml (including all attachments).
+// Also collects [download_url] attachment chips and downloads in-page when possible, with background fallback.
 
-function sidroExtractCurrentEmailInfo() {
+async function sidroExtractCurrentEmailInfo() {
   const host = window.location.hostname.toLowerCase();
+
+  function looksLikeEml(text) {
+    if (!text || text.length < 40) return false;
+    const head = text.slice(0, 2500).toLowerCase();
+    if (head.includes('<!doctype html') || head.includes('<html')) return false;
+    let matches = 0;
+    for (const h of [
+      'delivered-to:', 'received:', 'return-path:', 'from:', 'subject:',
+      'date:', 'message-id:', 'mime-version:', 'content-type:'
+    ]) {
+      if (head.includes(h)) matches++;
+    }
+    return matches >= 2;
+  }
+
+  function safeDecodeName(name) {
+    try {
+      return decodeURIComponent(name);
+    } catch {
+      return name;
+    }
+  }
+
+  function arrayBufferToBase64(buffer) {
+    const bytes = new Uint8Array(buffer);
+    const chunkSize = 0x8000;
+    const parts = [];
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize)));
+    }
+    return btoa(parts.join(''));
+  }
+
+  function xhrDownload(url, responseType) {
+    return new Promise((resolve) => {
+      try {
+        const sep = url.includes('?') ? '&' : '?';
+        const bustUrl = `${url}${sep}cacheCounter=${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+        const xhr = new XMLHttpRequest();
+        xhr.open('GET', bustUrl, true);
+        xhr.withCredentials = true;
+        xhr.responseType = responseType;
+        xhr.timeout = 20000;
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300 && xhr.response) {
+            resolve({
+              ok: true,
+              status: xhr.status,
+              contentType: xhr.getResponseHeader('content-type') || '',
+              response: xhr.response
+            });
+          } else {
+            resolve({ ok: false, status: xhr.status });
+          }
+        };
+        xhr.onerror = () => resolve({ ok: false, status: 0 });
+        xhr.ontimeout = () => resolve({ ok: false, status: 408 });
+        xhr.send();
+      } catch {
+        resolve({ ok: false, status: -1 });
+      }
+    });
+  }
 
   // --- GMAIL ---
   if (host === 'mail.google.com') {
-    const accountMatch = window.location.pathname.match(/\/mail\/u\/(\d+)/);
-    const accountIdx = accountMatch ? accountMatch[1] : '0';
+    const basePath = window.location.origin + window.location.pathname;
+    const debugSteps = [];
 
-    // Locate the currently open/expanded message container in the Gmail thread
-    const expandedMsgNodes = Array.from(document.querySelectorAll('.h7 [data-legacy-message-id], [data-legacy-message-id]'))
-      .filter((el) => el.offsetParent !== null);
-    const targetNode = expandedMsgNodes.length > 0 ? expandedMsgNodes[expandedMsgNodes.length - 1] : null;
-    const messageContainer = targetNode?.closest('.h7') || targetNode?.closest('.adn') || document;
+    // Locate the currently open/expanded Gmail email container (div.adn[data-legacy-message-id] per gmail.js)
+    const expandedAdn = Array.from(
+      document.querySelectorAll('div.adn[data-legacy-message-id], div.adn[data-message-id], [data-legacy-message-id]')
+    ).filter((el) => el.offsetParent !== null);
+
+    const targetNode = expandedAdn.length > 0 ? expandedAdn[expandedAdn.length - 1] : null;
+    const messageContainer = targetNode?.closest('div.adn') || targetNode?.closest('.h7') || document;
 
     let legacyId = targetNode?.getAttribute('data-legacy-message-id') || '';
     let permMsgIdRaw =
       targetNode?.getAttribute('data-message-id') ||
+      messageContainer.querySelector('[data-message-id]')?.getAttribute('data-message-id') ||
       document.querySelector('[data-message-id]')?.getAttribute('data-message-id') ||
       '';
     let permMsgId = permMsgIdRaw.replace(/^#/, '');
 
-    // Collect direct attachment download URLs from Gmail's [download_url] chips ("mime:filename:url")
+    // Collect attachment download URLs from Gmail's attachment chips (div.hq.gt span.aZo[download_url] and any visible [download_url])
     const attachmentLinks = [];
     const seenAttUrls = new Set();
-    const dlNodes = Array.from(messageContainer.querySelectorAll('[download_url]'));
-    for (const node of dlNodes) {
-      const raw = node.getAttribute('download_url') || '';
-      const firstColon = raw.indexOf(':');
-      const httpIdx = raw.indexOf(':http');
-      if (firstColon > 0 && httpIdx > firstColon) {
-        const mimeType = raw.slice(0, firstColon).trim() || 'application/octet-stream';
-        const fileName = decodeURIComponent(raw.slice(firstColon + 1, httpIdx)).trim() || 'prilog.bin';
-        const url = raw.slice(httpIdx + 1).trim();
-        if (url && !seenAttUrls.has(url)) {
-          seenAttUrls.add(url);
-          attachmentLinks.push({ fileName, mimeType, url });
+
+    const scanAttachmentNodes = (root) => {
+      const nodes = Array.from(root.querySelectorAll('span.aZo[download_url], [download_url]'))
+        .filter((el) => el.offsetParent !== null);
+      for (const node of nodes) {
+        const raw = node.getAttribute('download_url') || '';
+        const firstColon = raw.indexOf(':');
+        const httpIdx = raw.indexOf(':http');
+        if (firstColon > 0 && httpIdx > firstColon) {
+          const mimeType = raw.slice(0, firstColon).trim() || 'application/octet-stream';
+          const fileName = safeDecodeName(raw.slice(firstColon + 1, httpIdx)).trim() || 'prilog.bin';
+          const url = raw.slice(httpIdx + 1).trim();
+          if (url && !seenAttUrls.has(url)) {
+            seenAttUrls.add(url);
+            attachmentLinks.push({ fileName, mimeType, url });
+          }
         }
       }
+    };
+
+    scanAttachmentNodes(messageContainer);
+    if (attachmentLinks.length === 0) {
+      scanAttachmentNodes(document);
     }
 
-    // Also scan explicit attachment download anchors if [download_url] wasn't populated
+    // Fallback scan for explicit view=att anchors
     if (attachmentLinks.length === 0) {
-      const anchors = Array.from(messageContainer.querySelectorAll('a[href*="view=att"]'));
+      const anchors = Array.from(messageContainer.querySelectorAll('a[href*="view=att"]'))
+        .filter((el) => el.offsetParent !== null);
       for (const a of anchors) {
         const href = a.getAttribute('href');
         if (!href) continue;
@@ -57,7 +133,7 @@ function sidroExtractCurrentEmailInfo() {
       }
     }
 
-    // Extract ik token (and fallback th/permmsgid) from attachment URLs, globals, or page HTML
+    // Extract ik / th / permmsgid from attachment URLs, window.GLOBALS, or HTML
     let ik = '';
     for (const att of attachmentLinks) {
       try {
@@ -72,18 +148,13 @@ function sidroExtractCurrentEmailInfo() {
       try {
         if (typeof window.GM_ID_KEY === 'string' && window.GM_ID_KEY) {
           ik = window.GM_ID_KEY;
-        } else if (Array.isArray(window.GLOBALS) && typeof window.GLOBALS[9] === 'string') {
-          ik = window.GLOBALS[9];
+        } else if (Array.isArray(window.GLOBALS)) {
+          // GLOBALS[9] is typically ik (a 10-char hex string)
+          if (typeof window.GLOBALS[9] === 'string' && /^[a-f0-9]{6,20}$/i.test(window.GLOBALS[9])) {
+            ik = window.GLOBALS[9];
+          }
         }
       } catch { /* ignore */ }
-    }
-
-    if (!ik) {
-      const html = document.documentElement.innerHTML;
-      const m1 = html.match(/"ik"\s*:\s*"([a-f0-9]{6,20})"/i);
-      const m2 = html.match(/[?&]ik=([a-f0-9]{6,20})/i);
-      const m3 = html.match(/var\s+GLOBALS\s*=\s*\[(?:[^,\]]*,){9}\s*"([a-f0-9]{6,20})"/i);
-      ik = (m1 && m1[1]) || (m2 && m2[1]) || (m3 && m3[1]) || '';
     }
 
     const subjectEl = document.querySelector('h2.hP');
@@ -93,21 +164,68 @@ function sidroExtractCurrentEmailInfo() {
       };
     }
 
-    // Build candidate Gmail raw .eml download URLs (background.js will fetch these CORS-free)
-    const base = `https://mail.google.com/mail/u/${accountIdx}/`;
+    // Build verified Gmail raw .eml download URLs (NO ik required! cacheCounter defeats 302 cache bug)
     const emlCandidateUrls = [];
-    if (ik && legacyId) {
-      emlCandidateUrls.push(`${base}?ui=2&ik=${encodeURIComponent(ik)}&view=att&th=${encodeURIComponent(legacyId)}&attid=0&disp=comp&safe=1&zw`);
+    if (legacyId) {
+      emlCandidateUrls.push(`${basePath}?view=att&th=${encodeURIComponent(legacyId)}&attid=0&disp=comp&safe=1&zw`);
+      if (ik) {
+        emlCandidateUrls.push(`${basePath}?ui=2&ik=${encodeURIComponent(ik)}&view=att&th=${encodeURIComponent(legacyId)}&attid=0&disp=comp&safe=1&zw`);
+      }
     }
-    if (ik && permMsgId) {
-      emlCandidateUrls.push(`${base}?ik=${encodeURIComponent(ik)}&view=att&permmsgid=${encodeURIComponent(permMsgId)}&attid=0&disp=comp&safe=1&zw`);
-      emlCandidateUrls.push(`${base}?ik=${encodeURIComponent(ik)}&view=om&permmsgid=${encodeURIComponent(permMsgId)}`);
-    }
-    if (ik && legacyId) {
-      emlCandidateUrls.push(`${base}?ui=2&ik=${encodeURIComponent(ik)}&view=om&th=${encodeURIComponent(legacyId)}`);
+    if (permMsgId) {
+      emlCandidateUrls.push(`${basePath}?view=att&permmsgid=${encodeURIComponent(permMsgId)}&attid=0&disp=comp&safe=1&zw`);
+      if (ik) {
+        emlCandidateUrls.push(`${basePath}?ik=${encodeURIComponent(ik)}&view=att&permmsgid=${encodeURIComponent(permMsgId)}&attid=0&disp=comp&safe=1&zw`);
+      }
     }
 
-    // DOM metadata fallback (paired with attachmentLinks so attachments STILL transfer even if raw .eml fails)
+    // Layer 1: Try downloading the complete raw .eml right here in the Gmail page with cacheCounter!
+    // (Uses exact Gmail page session cookies & Referer; includes ALL attachments + original Message-ID)
+    for (const url of emlCandidateUrls) {
+      const res = await xhrDownload(url, 'arraybuffer');
+      if (res.ok && res.response) {
+        const head = new TextDecoder('utf-8', { fatal: false }).decode(res.response.slice(0, 4096));
+        if (looksLikeEml(head)) {
+          return {
+            provider: 'gmail',
+            inPageEmlBase64: arrayBufferToBase64(res.response),
+            fileName: `${legacyId || 'gmail_poruka'}.eml`,
+            sourceUrl: window.location.href,
+            sourceApp: 'gmail',
+            debug: `inpage-eml(${res.response.byteLength}B)`
+          };
+        }
+        debugSteps.push(`eml-not-rfc822(${res.status})`);
+      } else {
+        debugSteps.push(`eml-err(${res.status})`);
+      }
+    }
+
+    // Layer 2: Try downloading individual visible attachments right in-page (with cacheCounter)
+    const inPageAttachments = [];
+    for (const att of attachmentLinks) {
+      const res = await xhrDownload(att.url, 'arraybuffer');
+      if (res.ok && res.response && res.response.byteLength > 0) {
+        const ct = (res.contentType || att.mimeType || 'application/octet-stream').split(';')[0].trim();
+        const isUnexpectedHtml =
+          ct === 'text/html' &&
+          !att.fileName.toLowerCase().endsWith('.html') &&
+          !att.fileName.toLowerCase().endsWith('.htm');
+        if (!isUnexpectedHtml) {
+          inPageAttachments.push({
+            fileName: att.fileName,
+            mimeType: ct || att.mimeType,
+            base64: arrayBufferToBase64(res.response)
+          });
+        } else {
+          debugSteps.push(`att-html(${att.fileName})`);
+        }
+      } else {
+        debugSteps.push(`att-err(${res.status})`);
+      }
+    }
+
+    // DOM metadata + pass candidate URLs & attachmentLinks so background.js can also retry CORS-free
     const subject = (subjectEl?.textContent || document.title || '(Bez naslova)').trim();
     const senderEls = Array.from(messageContainer.querySelectorAll('span.gD')).filter((el) => el.offsetParent !== null);
     const senderEl = senderEls.length > 0 ? senderEls[senderEls.length - 1] : document.querySelector('span.gD');
@@ -120,10 +238,12 @@ function sidroExtractCurrentEmailInfo() {
 
     return {
       provider: 'gmail',
-      baseUrl: base,
+      baseUrl: basePath,
       fileName: `${legacyId || 'gmail_poruka'}.eml`,
       emlCandidateUrls,
       attachmentLinks,
+      inPageAttachments,
+      debug: `id=${legacyId || permMsgId || 'none'} ik=${ik ? 'yes' : 'no'} chips=${attachmentLinks.length} inPageAtt=${inPageAttachments.length} [${debugSteps.join(',')}]`,
       fallbackPayload: {
         title: subject,
         body,
@@ -188,6 +308,7 @@ function sidroExtractCurrentEmailInfo() {
       fileName: 'outlook_web.eml',
       emlCandidateUrls: [],
       attachmentLinks: [],
+      inPageAttachments: [],
       fallbackPayload: {
         title,
         body,

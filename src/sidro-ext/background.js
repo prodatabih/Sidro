@@ -8,6 +8,15 @@ async function getConfig() {
   };
 }
 
+function base64ToBlob(base64, mimeType) {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mimeType || 'application/octet-stream' });
+}
+
 function looksLikeEml(text) {
   if (!text || text.length < 40) return false;
   const head = text.slice(0, 2500).toLowerCase();
@@ -22,82 +31,40 @@ function looksLikeEml(text) {
   return matches >= 2;
 }
 
-function extractShowOriginalLinksOrPre(html, baseUrl) {
-  // Service workers don't have DOMParser, so parse download href / raw_message_text cleanly via regex
-  const links = [];
-  const hrefRe = /href=["']([^"']*(?:disp=comp|attid=0|download=1|view=att)[^"']*)["']/gi;
-  let m;
-  while ((m = hrefRe.exec(html)) !== null) {
-    const rawHref = m[1].replace(/&amp;/g, '&');
+async function tryDownloadRawEmlInBackground(candidateUrls) {
+  for (const rawUrl of candidateUrls || []) {
     try {
-      links.push(new URL(rawHref, baseUrl).toString());
-    } catch { /* ignore */ }
-  }
-
-  // Extract <pre ... id="raw_message_text">...</pre> if present
-  let preText = null;
-  const preMatch = html.match(/<pre[^>]*class=["'][^"']*raw_message_text[^"']*["'][^>]*>([\s\S]*?)<\/pre>/i)
-    || html.match(/<pre[^>]*id=["']raw_message_text["'][^>]*>([\s\S]*?)<\/pre>/i);
-  if (preMatch) {
-    preText = preMatch[1]
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;/g, "'")
-      .replace(/&amp;/g, '&');
-  }
-
-  return { links, preText };
-}
-
-async function tryDownloadRawEmlInBackground(candidateUrls, baseUrl) {
-  for (const url of candidateUrls) {
-    try {
+      const sep = rawUrl.includes('?') ? '&' : '?';
+      const url = `${rawUrl}${sep}cacheCounter=${Date.now()}_${Math.floor(Math.random() * 10000)}`;
       const resp = await fetch(url, { credentials: 'include', redirect: 'follow' });
       if (!resp.ok) continue;
 
       const bytes = await resp.arrayBuffer();
       const headPreview = new TextDecoder('utf-8', { fatal: false }).decode(bytes.slice(0, 4096));
-
       if (looksLikeEml(headPreview)) {
         return new Blob([bytes], { type: 'message/rfc822' });
       }
-
-      // Gmail "Show original" HTML wrapper -> follow embedded download link or read <pre>
-      const fullHtml = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
-      const { links, preText } = extractShowOriginalLinksOrPre(fullHtml, baseUrl);
-
-      for (const dlUrl of links) {
-        try {
-          const dlResp = await fetch(dlUrl, { credentials: 'include', redirect: 'follow' });
-          if (!dlResp.ok) continue;
-          const dlBytes = await dlResp.arrayBuffer();
-          const dlHead = new TextDecoder('utf-8', { fatal: false }).decode(dlBytes.slice(0, 4096));
-          if (looksLikeEml(dlHead)) {
-            return new Blob([dlBytes], { type: 'message/rfc822' });
-          }
-        } catch { /* try next */ }
-      }
-
-      if (preText && looksLikeEml(preText)) {
-        return new Blob([preText], { type: 'message/rfc822' });
-      }
     } catch {
-      // Try next candidate URL
+      // Try next URL
     }
   }
   return null;
 }
 
-async function downloadDirectAttachments(attachmentLinks) {
+async function downloadDirectAttachmentsInBackground(attachmentLinks) {
   const downloaded = [];
   for (const att of attachmentLinks || []) {
     try {
-      const resp = await fetch(att.url, { credentials: 'include', redirect: 'follow' });
+      const sep = att.url.includes('?') ? '&' : '?';
+      const url = `${att.url}${sep}cacheCounter=${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+      const resp = await fetch(url, { credentials: 'include', redirect: 'follow' });
       if (!resp.ok) continue;
       const contentType = (resp.headers.get('content-type') || att.mimeType || 'application/octet-stream').split(';')[0].trim();
-      // Skip if Gmail returned a login/error HTML page instead of the actual file
-      if (contentType === 'text/html' && !att.fileName.toLowerCase().endsWith('.html') && !att.fileName.toLowerCase().endsWith('.htm')) {
+      if (
+        contentType === 'text/html' &&
+        !att.fileName.toLowerCase().endsWith('.html') &&
+        !att.fileName.toLowerCase().endsWith('.htm')
+      ) {
         continue;
       }
       const bytes = await resp.arrayBuffer();
@@ -108,7 +75,7 @@ async function downloadDirectAttachments(attachmentLinks) {
         blob: new Blob([bytes], { type: contentType || 'application/octet-stream' })
       });
     } catch {
-      // Skip unreadable attachment and continue with others
+      // Continue with remaining attachments
     }
   }
   return downloaded;
@@ -153,18 +120,23 @@ async function captureFromActiveTab(isPrivate = false) {
     let resp;
     let usedFallback = false;
 
-    // 1. Primary path: fetch raw .eml (with ALL attachments & original Message-ID) directly from background worker (CORS-free!)
-    const rawEmlBlob = info.emlCandidateUrls?.length
-      ? await tryDownloadRawEmlInBackground(info.emlCandidateUrls, info.baseUrl)
+    // 1. Primary path: raw .eml (either downloaded in-page with cacheCounter OR via background worker)
+    let rawEmlBlob = info.inPageEmlBase64
+      ? base64ToBlob(info.inPageEmlBase64, 'message/rfc822')
       : null;
+
+    if (!rawEmlBlob && info.emlCandidateUrls?.length) {
+      rawEmlBlob = await tryDownloadRawEmlInBackground(info.emlCandidateUrls);
+    }
 
     if (rawEmlBlob) {
       const form = new FormData();
       form.append('file', rawEmlBlob, info.fileName || 'gmail.eml');
       form.append('private', isPrivate ? 'true' : 'false');
-      form.append('sourceApp', info.fallbackPayload?.sourceApp || 'gmail');
-      if (info.fallbackPayload?.sourceUrl) {
-        form.append('sourceUrl', info.fallbackPayload.sourceUrl);
+      form.append('sourceApp', info.sourceApp || info.fallbackPayload?.sourceApp || 'gmail');
+      const srcUrl = info.sourceUrl || info.fallbackPayload?.sourceUrl;
+      if (srcUrl) {
+        form.append('sourceUrl', srcUrl);
       }
 
       resp = await fetch(`${apiUrl}/api/ingest/file`, {
@@ -176,17 +148,25 @@ async function captureFromActiveTab(isPrivate = false) {
         body: form
       });
     } else {
-      // 2. Fallback path: download any visible Gmail attachments directly + upload together as multipart
+      // 2. Attachment-preserving bundle fallback (prefer in-page downloaded attachments, else background fetch)
       usedFallback = true;
-      const directAttachments = await downloadDirectAttachments(info.attachmentLinks);
+      let attachments = (info.inPageAttachments || []).map((a) => ({
+        fileName: a.fileName,
+        mimeType: a.mimeType,
+        blob: base64ToBlob(a.base64, a.mimeType)
+      }));
 
-      if (directAttachments.length > 0) {
+      if (attachments.length === 0 && info.attachmentLinks?.length) {
+        attachments = await downloadDirectAttachmentsInBackground(info.attachmentLinks);
+      }
+
+      if (attachments.length > 0) {
         const form = new FormData();
         form.append('metadata', JSON.stringify({
           ...info.fallbackPayload,
           private: isPrivate
         }));
-        for (const att of directAttachments) {
+        for (const att of attachments) {
           form.append('attachments', att.blob, att.fileName);
         }
 
@@ -223,22 +203,25 @@ async function captureFromActiveTab(isPrivate = false) {
       return { ok: false, message: body?.message || `Greška Sidro API-ja (${resp.status}).` };
     }
 
-    const attCount = body?.attachmentsAdded ?? body?.item?.attachments?.length ?? 0;
+    const attAdded = body?.attachmentsAdded ?? 0;
+    const totalAtt = body?.item?.attachments?.length ?? attAdded;
     const isDup = Boolean(body?.duplicate);
     const isRestored = Boolean(body?.restored);
 
     let msg;
-    if (isDup && attCount === 0) {
-      msg = 'Već postoji u Sidru.';
-    } else if (isDup && attCount > 0) {
-      msg = `Dodano ${attCount} ${attCount === 1 ? 'prilog' : 'priloga'} na postojeći mail`;
+    if (isDup && attAdded === 0) {
+      msg = totalAtt > 0 ? `Već postoji u Sidru (${totalAtt} ${totalAtt === 1 ? 'prilog' : 'priloga'}).` : 'Već postoji u Sidru.';
+    } else if (isDup && attAdded > 0) {
+      msg = `Dodano ${attAdded} ${attAdded === 1 ? 'prilog' : 'priloga'} na postojeći mail`;
     } else if (isRestored) {
       msg = 'Mail vraćen u Sidro.';
     } else {
-      const attPart = attCount > 0 ? ` + ${attCount} ${attCount === 1 ? 'prilog' : 'priloga'}` : '';
-      const fbPart = usedFallback && attCount === 0 && (info.attachmentLinks?.length || 0) > 0 ? ' (prilozi nedostupni)' : '';
+      const attPart = totalAtt > 0 ? ` + ${totalAtt} ${totalAtt === 1 ? 'prilog' : 'priloga'}` : '';
       const privPart = isPrivate ? ' [privatno]' : '';
-      msg = `Mail učitan${attPart}${fbPart}${privPart}`;
+      msg = `Mail učitan${attPart}${privPart}`;
+      if (usedFallback && totalAtt === 0 && info.debug) {
+        msg += ` (${info.debug})`;
+      }
     }
 
     flashBadge('✓', '#0f766e');

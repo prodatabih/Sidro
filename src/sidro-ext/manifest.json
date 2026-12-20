@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Sidro — Pošalji mail u Sidro",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "description": "Jednim klikom prebacuje otvoreni Gmail ili Outlook Web mail (sa svim prilozima) u lokalni Sidro.",
   "permissions": [
     "activeTab",

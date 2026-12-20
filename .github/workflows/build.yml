@@ -82,10 +82,11 @@ jobs:
             Invoke-WebRequest -Uri $url -OutFile $out
           }
 
-      - name: Create portable ZIP
+      - name: Create portable ZIPs
         shell: pwsh
         run: |
           Compress-Archive -Path publish/Sidro/* -DestinationPath Sidro-v3-win-x64.zip -Force
+          Compress-Archive -Path src/sidro-ext/* -DestinationPath sidro-ext.zip -Force
 
       - name: Upload Sidro-v3-win-x64.zip artifact
         uses: actions/upload-artifact@v4
@@ -106,13 +107,15 @@ jobs:
 
           Uključuje:
           - **Sidro.Tray.exe** (brzi unos ``Ctrl+Alt+Space``, Outlook Classic OLE drop, Drop-zona sa desnim klikom → Izlaz, lokalni Web UI)
-          - **sidro-ext/** (Chrome / Edge ekstenzija za slanje mailova iz Gmaila i Outlook Weba jednim klikom)
+          - **sidro-ext/** (Chrome / Edge ekstenzija za slanje mailova iz Gmaila i Outlook Weba sa svim prilozima)
           - **tessdata/** (Tesseract OCR modeli za ``bos``, ``hrv``, ``srp_latn``, ``eng``)
+          - **Uputstvo_Kratice.md** (brzi podsjetnik svih kratica)
 
-          **Pokretanje:** Raspakuj ZIP u npr. ``C:\Sidro`` i pokreni ``Sidro.Tray.exe``.
+          **Pokretanje:** Raspakuj ``Sidro-v3-win-x64.zip`` u npr. ``C:\Sidro`` i pokreni ``Sidro.Tray.exe``.
+          **Samo ažuriranje ekstenzije:** Preuzmi mali ``sidro-ext.zip``, raspakuj u ``C:\Sidro\sidro-ext`` i klikni **Osvježi (↻)** na ``chrome://extensions``.
           "@
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
             gh release delete $tag --yes --cleanup-tag
           }
-          gh release create $tag Sidro-v3-win-x64.zip --title "Sidro v3 — Windows (najnovija verzija)" --notes $notes
+          gh release create $tag Sidro-v3-win-x64.zip sidro-ext.zip --title "Sidro v3 — Windows (najnovija verzija)" --notes $notes
