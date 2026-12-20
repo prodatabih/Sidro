@@ -169,6 +169,37 @@ public sealed class AiConnectionEntity
     public string? RevokedAt { get; set; }
 }
 
+public sealed class DeviceEntity
+{
+    public string Id { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string Platform { get; set; } = "desktop"; // desktop | android | web
+    public string TokenHash { get; set; } = string.Empty;
+    public long LastPullSeq { get; set; }
+    public string CreatedAt { get; set; } = SidroTime.UtcNow();
+    public string? LastSeenAt { get; set; }
+    public string? RevokedAt { get; set; }
+}
+
+public sealed class SyncSeqEntity
+{
+    public int Id { get; set; } = 1;
+    public long NextSeq { get; set; } = 1;
+}
+
+public sealed class ConflictLogEntity
+{
+    public string Id { get; set; } = string.Empty;
+    public string TableName { get; set; } = string.Empty;
+    public string RowId { get; set; } = string.Empty;
+    public string WinnerJson { get; set; } = string.Empty;
+    public string LoserJson { get; set; } = string.Empty;
+    public string WinnerDevice { get; set; } = string.Empty;
+    public string LoserDevice { get; set; } = string.Empty;
+    public string CreatedAt { get; set; } = SidroTime.UtcNow();
+    public string? RestoredAt { get; set; }
+}
+
 public static class SourceTypes
 {
     public const string Manual = "manual";

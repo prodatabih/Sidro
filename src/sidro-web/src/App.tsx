@@ -21,13 +21,20 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { api, ApiError, setBearerToken } from './api';
+import { api, ApiError, getBearerToken, setBearerToken } from './api';
 import { FailedIngestsView } from './components/FailedIngestsView';
 import { ItemDetail } from './components/ItemDetail';
 import { SettingsView } from './components/SettingsView';
 import { ShortcutsModal } from './components/ShortcutsModal';
+import { WebVaultView } from './components/WebVaultView';
+import {
+  countPendingOfflineChanges,
+  createOfflineCapture,
+  searchOfflineItems,
+  syncPwaWithServer,
+} from './offline/sidroDb';
 import { parseQuickCapture } from './quickCaptureParser';
-import type { Category, ItemDetail as ItemDetailType, ItemListEntry, Status, SystemStatus } from './types';
+import type { Category, ItemDetail as ItemDetailType, ItemListEntry, Status, SyncStatus, SystemStatus } from './types';
 
 type NavView =
   | { kind: 'inbox' }
@@ -67,14 +74,21 @@ function renderSafeSnippet(snippet: string) {
 }
 
 export function App() {
+  const isVaultOrigin = window.location.hostname.toLowerCase().startsWith('sef.');
+
   const [authState, setAuthState] = useState<'loading' | 'ok' | 'locked'>('loading');
+  const [accountPasswordInput, setAccountPasswordInput] = useState('');
+  const [accountTotpInput, setAccountTotpInput] = useState('');
   const [manualKeyInput, setManualKeyInput] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
+  const [isOnline, setIsOnline] = useState<boolean>(navigator.onLine);
+  const [offlinePendingCount, setOfflinePendingCount] = useState<number>(0);
 
   const [view, setView] = useState<NavView>({ kind: 'all' });
   const [statuses, setStatuses] = useState<Status[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [sysStatus, setSysStatus] = useState<SystemStatus | null>(null);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
 
   const [items, setItems] = useState<ItemListEntry[]>([]);
   const [totalCount, setTotalCount] = useState(0);
@@ -106,6 +120,30 @@ export function App() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), actionLabel ? 6000 : 2800);
   }, []);
 
+  // Track browser online/offline state and flush Dexie queue when back online
+  useEffect(() => {
+    const onOnline = () => {
+      setIsOnline(true);
+      if (authState === 'ok' && !isVaultOrigin) {
+        syncPwaWithServer(getBearerToken())
+          .then(async (r) => {
+            setOfflinePendingCount(await countPendingOfflineChanges());
+            if (r.pushed > 0 || r.pulled > 0) {
+              showToast(`Sinhronizovano (${r.pushed} poslano, ${r.pulled} preuzeto).`);
+            }
+          })
+          .catch(() => {});
+      }
+    };
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [authState, isVaultOrigin, showToast]);
+
   // Bootstrap authentication: exchange ?code=... from Sidro.Tray or verify existing session cookie
   useEffect(() => {
     const bootstrap = async () => {
@@ -124,6 +162,12 @@ export function App() {
         }
       }
 
+      if (!navigator.onLine && !isVaultOrigin) {
+        // Offline PWA launch: allow browsing cached Dexie data
+        setAuthState('ok');
+        return;
+      }
+
       try {
         await api.me();
         setAuthState('ok');
@@ -133,24 +177,33 @@ export function App() {
     };
 
     void bootstrap();
-  }, []);
+  }, [isVaultOrigin]);
 
   const loadReferenceData = useCallback(async () => {
-    const [cats, sts, st] = await Promise.all([
+    if (!navigator.onLine) return;
+    const [cats, sts, st, ss] = await Promise.all([
       api.listCategories(),
       api.listStatuses(),
       api.status(),
+      api.getSyncStatus().catch(() => null),
     ]);
     setCategories(cats);
     setStatuses(sts);
     setSysStatus(st);
+    setSyncStatus(ss);
+    setOfflinePendingCount(await countPendingOfflineChanges().catch(() => 0));
   }, []);
 
   useEffect(() => {
-    if (authState === 'ok') {
+    if (authState === 'ok' && !isVaultOrigin) {
       void loadReferenceData();
+      if (navigator.onLine) {
+        syncPwaWithServer(getBearerToken())
+          .then(async () => setOfflinePendingCount(await countPendingOfflineChanges()))
+          .catch(() => {});
+      }
     }
-  }, [authState, loadReferenceData]);
+  }, [authState, isVaultOrigin, loadReferenceData]);
 
   // 200ms debounce for FTS5 search per Sidro v3 specification
   useEffect(() => {
@@ -164,6 +217,42 @@ export function App() {
 
     setLoadingItems(true);
     try {
+      if (!navigator.onLine) {
+        const cached = await searchOfflineItems(debouncedQuery);
+        const mapped: ItemListEntry[] = cached.map((r) => ({
+          id: r.id,
+          parentId: r.parentId,
+          title: r.title,
+          bodyPreview: r.body ? r.body.slice(0, 160) : null,
+          snippet: null,
+          sourceType: r.sourceType,
+          sourceApp: r.sourceApp,
+          senderName: r.senderName,
+          senderEmail: r.senderEmail,
+          receivedAt: r.receivedAt,
+          statusId: r.statusId,
+          statusName: 'Offline',
+          statusColor: '#64748b',
+          isClosed: false,
+          priority: r.priority,
+          dueOn: r.dueOn,
+          dueTime: r.dueTime,
+          aiAccess: r.aiAccess,
+          aiAccessWhy: r.aiAccessWhy,
+          aiSummary: r.aiSummary,
+          attachmentCount: 0,
+          subtaskCount: 0,
+          completedSubtaskCount: 0,
+          hasPendingProposal: false,
+          categories: [],
+          createdAt: r.createdAt,
+          updatedAt: r.updatedAt,
+        }));
+        setItems(mapped);
+        setTotalCount(mapped.length);
+        return;
+      }
+
       const defaultStatus = statuses.find((s) => s.isDefault);
       const closedStatus = statuses.find((s) => s.isClosed);
 
@@ -256,6 +345,29 @@ export function App() {
     e.preventDefault();
     const raw = captureInput.trim();
     if (!raw) return;
+
+    if (!navigator.onLine) {
+      if (parsedCapture.openVault) {
+        showToast('Sef otvori preko svoje Sef adrese.');
+        setCaptureInput('');
+        return;
+      }
+      const defaultStatusId = statuses.find((s) => s.isDefault)?.id ?? '01950000-0000-7000-8000-000000000001';
+      await createOfflineCapture({
+        title: parsedCapture.title || raw,
+        statusId: defaultStatusId,
+        priority: parsedCapture.priority,
+        dueOn: parsedCapture.dueOn,
+        dueTime: parsedCapture.dueTime,
+        isPrivate: parsedCapture.isPrivate,
+        categoryIds: parsedCapture.categories.map((c) => c.id),
+      });
+      setOfflinePendingCount(await countPendingOfflineChanges());
+      setCaptureInput('');
+      showToast('Sačuvano offline (sinhronizuje se čim se vrati mreža).');
+      await loadItems();
+      return;
+    }
 
     try {
       const res = await api.createItem({ rawLine: raw });
@@ -417,6 +529,19 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [authState, items, selectedId, showShortcuts]);
 
+  const handleAccountLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    try {
+      await api.login(accountPasswordInput, accountTotpInput.trim() || undefined);
+      setAccountPasswordInput('');
+      setAccountTotpInput('');
+      setAuthState('ok');
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Prijava nije uspjela.');
+    }
+  };
+
   const handleManualUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
@@ -441,42 +566,88 @@ export function App() {
   }
 
   if (authState === 'locked') {
+    const isRemoteHost =
+      window.location.hostname !== '127.0.0.1' && window.location.hostname !== 'localhost';
     return (
       <div className="auth-screen">
-        <form className="auth-card" onSubmit={handleManualUnlock}>
+        <div className="auth-card">
           <div className="brand" style={{ padding: 0, marginBottom: 18 }}>
             <div className="brand-mark">
               <Anchor size={16} />
             </div>
             <div>
-              <span className="brand-title">Sidro v3</span>
-              <span className="brand-sub">Lokalni pristup je zaštićen</span>
+              <span className="brand-title">{isVaultOrigin ? 'Sidro Sef' : 'Sidro v3'}</span>
+              <span className="brand-sub">
+                {isRemoteHost ? 'Prijava na server' : 'Lokalni pristup je zaštićen'}
+              </span>
             </div>
           </div>
-          <p style={{ margin: '0 0 16px', color: 'var(--text-secondary)', fontSize: 13.5 }}>
-            Za najbrži ulaz bez ključa, klikni <strong>Otvori Sidro</strong> na Sidro ikoni u Windows tray-u.
-            Alternativno, zalijepi lokalni API ključ:
-          </p>
-          <div className="field-group" style={{ marginBottom: 14 }}>
-            <label className="field-label" htmlFor="local-key-input">Lokalni API ključ</label>
-            <input
-              id="local-key-input"
-              type="password"
-              className="input-control"
-              placeholder="sidro_local_..."
-              value={manualKeyInput}
-              onChange={(e) => setManualKeyInput(e.target.value)}
-            />
-          </div>
-          {authError && (
-            <div style={{ color: 'var(--danger)', fontSize: 12.5, marginBottom: 12 }}>{authError}</div>
+
+          {isRemoteHost ? (
+            <form onSubmit={handleAccountLogin}>
+              <div className="field-group" style={{ marginBottom: 12 }}>
+                <label className="field-label" htmlFor="acct-pwd-input">Lozinka naloga</label>
+                <input
+                  id="acct-pwd-input"
+                  type="password"
+                  className="input-control"
+                  value={accountPasswordInput}
+                  onChange={(e) => setAccountPasswordInput(e.target.value)}
+                  autoFocus
+                />
+              </div>
+              <div className="field-group" style={{ marginBottom: 14 }}>
+                <label className="field-label" htmlFor="acct-totp-input">TOTP kod (ako je uključen)</label>
+                <input
+                  id="acct-totp-input"
+                  type="text"
+                  inputMode="numeric"
+                  className="input-control"
+                  placeholder="6 cifara (opcionalno)"
+                  value={accountTotpInput}
+                  onChange={(e) => setAccountTotpInput(e.target.value)}
+                />
+              </div>
+              {authError && (
+                <div style={{ color: 'var(--danger)', fontSize: 12.5, marginBottom: 12 }}>{authError}</div>
+              )}
+              <button type="submit" className="btn btn-primary" style={{ width: '100%' }}>
+                Prijavi se
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={handleManualUnlock}>
+              <p style={{ margin: '0 0 16px', color: 'var(--text-secondary)', fontSize: 13.5 }}>
+                Za najbrži ulaz bez ključa, klikni <strong>Otvori Sidro</strong> na Sidro ikoni u Windows tray-u.
+                Alternativno, zalijepi lokalni API ključ:
+              </p>
+              <div className="field-group" style={{ marginBottom: 14 }}>
+                <label className="field-label" htmlFor="local-key-input">Lokalni API ključ</label>
+                <input
+                  id="local-key-input"
+                  type="password"
+                  className="input-control"
+                  placeholder="sidro_local_..."
+                  value={manualKeyInput}
+                  onChange={(e) => setManualKeyInput(e.target.value)}
+                />
+              </div>
+              {authError && (
+                <div style={{ color: 'var(--danger)', fontSize: 12.5, marginBottom: 12 }}>{authError}</div>
+              )}
+              <button type="submit" className="btn btn-primary" style={{ width: '100%' }}>
+                Otvori Sidro
+              </button>
+            </form>
           )}
-          <button type="submit" className="btn btn-primary" style={{ width: '100%' }}>
-            Otvori Sidro
-          </button>
-        </form>
+        </div>
       </div>
     );
+  }
+
+  // Strict origin isolation for Sef on web/mobile (spec line 442): NEVER render emails/attachments on sef.* origin
+  if (isVaultOrigin) {
+    return <WebVaultView />;
   }
 
   const todayIso = getLocalTodayIso();
@@ -652,12 +823,24 @@ export function App() {
             <span className="nav-count">?</span>
           </button>
 
-          <div className="status-pill-bar" title="Lokalna SQLite baza na laptopu">
-            <span className={sysStatus?.pendingOcr ? 'status-dot-busy' : 'status-dot-ok'} />
+          <div className="status-pill-bar" title="Stanje baze i sinhronizacije">
+            <span
+              className={
+                !isOnline
+                  ? 'status-dot-busy'
+                  : sysStatus?.pendingOcr || (syncStatus?.pendingChanges ?? 0) > 0 || offlinePendingCount > 0
+                    ? 'status-dot-busy'
+                    : 'status-dot-ok'
+              }
+            />
             <span>
-              {sysStatus?.pendingOcr
-                ? `OCR obrada (${sysStatus.pendingOcr})…`
-                : 'Lokalno · spremno'}
+              {!isOnline
+                ? `Offline${offlinePendingCount > 0 ? ` (${offlinePendingCount} čeka)` : ''}`
+                : sysStatus?.pendingOcr
+                  ? `OCR obrada (${sysStatus.pendingOcr})…`
+                  : syncStatus?.enabled
+                    ? `Sync · ${syncStatus.pendingChanges} čeka`
+                    : 'Lokalno · spremno'}
             </span>
           </div>
         </div>

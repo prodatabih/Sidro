@@ -207,3 +207,85 @@ export interface IngestFileResponse {
   restored: boolean;
   attachmentsAdded: number;
 }
+
+export interface SyncStatus {
+  enabled: boolean;
+  mode: string;
+  serverUrl: string | null;
+  deviceId: string;
+  lastPullSeq: number;
+  pendingChanges: number;
+  missingBlobs: number;
+  openConflicts: number;
+  lastSyncAt: string | null;
+  lastError: string | null;
+}
+
+export interface SyncRunSummary {
+  pushedAccepted: number;
+  pushedSuperseded: number;
+  pulledApplied: number;
+  blobsUploaded: number;
+  blobsDownloaded: number;
+  lastPullSeq: number;
+}
+
+export interface PairedDevice {
+  id: string;
+  name: string;
+  platform: string;
+  lastPullSeq: number;
+  createdAt: string;
+  lastSeenAt: string | null;
+  revokedAt: string | null;
+  isActive: boolean;
+}
+
+export interface ConflictEntry {
+  id: string;
+  tableName: string;
+  rowId: string;
+  winnerDevice: string;
+  loserDevice: string;
+  winnerJson: string;
+  loserJson: string;
+  createdAt: string;
+  restoredAt: string | null;
+}
+
+export interface BackupSnapshot {
+  id: string;
+  kind: string;
+  createdAt: string;
+  sizeBytes: number;
+  hasVaultDb: boolean;
+}
+
+export interface BackupsListResponse {
+  folder: string;
+  snapshots: BackupSnapshot[];
+}
+
+export interface VaultMetaDto {
+  id: string;
+  kdf: string;
+  kdfParamsJson: string;
+  salt: string;
+  wrappedVkPassword: string;
+  wrappedVkRecovery: string;
+  keyVersion: number;
+  createdAt: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface VaultItemCipherDto {
+  id: string;
+  payloadEncrypted: string;
+  nonce: string;
+  keyVersion: number;
+  createdAt: string;
+  updatedAt: string;
+  updatedBy: string;
+  isDeleted: boolean;
+}

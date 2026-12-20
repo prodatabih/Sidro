@@ -224,4 +224,55 @@ export const api = {
     request<void>(`/api/ai-connections/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   getAuditLog: (limit = 40) => request<AuditLogEntry[]>(`/api/audit-log?limit=${limit}`),
+
+  // Phase 7: Server login, devices, sync & conflicts
+  login: (password: string, totpCode?: string) =>
+    request<{ authenticated: boolean; actor: string; mode: string }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ password, totpCode: totpCode || undefined }),
+    }),
+  getSyncStatus: () => request<import('./types').SyncStatus>('/api/sync/status'),
+  configureSync: (serverUrl: string, deviceToken?: string) =>
+    request<import('./types').SyncStatus>('/api/sync/configure', {
+      method: 'POST',
+      body: JSON.stringify({ serverUrl, deviceToken }),
+    }),
+  syncNow: () => request<import('./types').SyncRunSummary>('/api/sync/now', { method: 'POST' }),
+  listDevices: () => request<import('./types').PairedDevice[]>('/api/devices'),
+  pairDevice: (name: string, platform: string) =>
+    request<{ device: import('./types').PairedDevice; deviceToken: string }>('/api/devices/pair', {
+      method: 'POST',
+      body: JSON.stringify({ name, platform }),
+    }),
+  revokeDevice: (id: string) => request<void>(`/api/devices/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  listConflicts: () => request<import('./types').ConflictEntry[]>('/api/sync/conflicts'),
+  restoreConflict: (id: string) =>
+    request<import('./types').ConflictEntry>(`/api/sync/conflicts/${encodeURIComponent(id)}/restore`, {
+      method: 'POST',
+    }),
+
+  // Phase 10: Backup, restore & readable export
+  listBackups: () => request<import('./types').BackupsListResponse>('/api/backups'),
+  createBackup: () =>
+    request<{ snapshot: import('./types').BackupSnapshot; blobsCopied: number }>('/api/backup', { method: 'POST' }),
+  restoreBackup: (snapshotId: string) =>
+    request<{ snapshotId: string; itemsCount: number; vaultRestored: boolean }>('/api/backups/restore', {
+      method: 'POST',
+      body: JSON.stringify({ snapshotId }),
+    }),
+  exportZipUrl: () => '/api/export',
+
+  // Phase 8: Isolated WebCrypto Vault ciphertext API
+  getVaultMeta: () => request<import('./types').VaultMetaDto>('/api/vault/meta'),
+  listVaultItems: () => request<import('./types').VaultItemCipherDto[]>('/api/vault/items'),
+  saveVaultItem: (id: string, payload: import('./types').VaultItemCipherDto) =>
+    request<import('./types').VaultItemCipherDto>(`/api/vault/items/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deleteVaultItem: (id: string) => request<void>(`/api/vault/items/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 };
+
+export function getBearerToken(): string | null {
+  return bearerToken;
+}

@@ -24,6 +24,9 @@ public sealed class SidroDbContext : DbContext
     public DbSet<SettingEntity> Settings => Set<SettingEntity>();
     public DbSet<FailedIngestEntity> FailedIngests => Set<FailedIngestEntity>();
     public DbSet<AiConnectionEntity> AiConnections => Set<AiConnectionEntity>();
+    public DbSet<DeviceEntity> Devices => Set<DeviceEntity>();
+    public DbSet<SyncSeqEntity> SyncSeqs => Set<SyncSeqEntity>();
+    public DbSet<ConflictLogEntity> ConflictLogs => Set<ConflictLogEntity>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -212,6 +215,43 @@ public sealed class SidroDbContext : DbContext
             e.Property(x => x.ExpiresAt).HasColumnName("expires_at").IsRequired();
             e.Property(x => x.LastUsedAt).HasColumnName("last_used_at");
             e.Property(x => x.RevokedAt).HasColumnName("revoked_at");
+        });
+
+        modelBuilder.Entity<DeviceEntity>(e =>
+        {
+            e.ToTable("devices");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Id).HasColumnName("id");
+            e.Property(x => x.Name).HasColumnName("name").IsRequired();
+            e.Property(x => x.Platform).HasColumnName("platform").IsRequired();
+            e.Property(x => x.TokenHash).HasColumnName("token_hash").IsRequired();
+            e.Property(x => x.LastPullSeq).HasColumnName("last_pull_seq");
+            e.Property(x => x.CreatedAt).HasColumnName("created_at").IsRequired();
+            e.Property(x => x.LastSeenAt).HasColumnName("last_seen_at");
+            e.Property(x => x.RevokedAt).HasColumnName("revoked_at");
+        });
+
+        modelBuilder.Entity<SyncSeqEntity>(e =>
+        {
+            e.ToTable("sync_seq");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Id).HasColumnName("id");
+            e.Property(x => x.NextSeq).HasColumnName("next_seq");
+        });
+
+        modelBuilder.Entity<ConflictLogEntity>(e =>
+        {
+            e.ToTable("conflict_log");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Id).HasColumnName("id");
+            e.Property(x => x.TableName).HasColumnName("table_name").IsRequired();
+            e.Property(x => x.RowId).HasColumnName("row_id").IsRequired();
+            e.Property(x => x.WinnerJson).HasColumnName("winner_json").IsRequired();
+            e.Property(x => x.LoserJson).HasColumnName("loser_json").IsRequired();
+            e.Property(x => x.WinnerDevice).HasColumnName("winner_device").IsRequired();
+            e.Property(x => x.LoserDevice).HasColumnName("loser_device").IsRequired();
+            e.Property(x => x.CreatedAt).HasColumnName("created_at").IsRequired();
+            e.Property(x => x.RestoredAt).HasColumnName("restored_at");
         });
     }
 

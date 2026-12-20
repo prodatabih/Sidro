@@ -1,0 +1,23 @@
+# Caddy reverse proxy konfiguracija za Hetzner (automatski Let's Encrypt HTTPS)
+# Zamijeni tvojadomena.ba svojom domenom i dodaj u svoj postojeći Caddyfile
+
+sidro.tvojadomena.ba {
+    encode gzip zstd
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "strict-origin-when-cross-origin"
+    }
+    reverse_proxy 127.0.0.1:5181
+}
+
+sef.tvojadomena.ba {
+    encode gzip zstd
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self';"
+    }
+    reverse_proxy 127.0.0.1:5181
+}

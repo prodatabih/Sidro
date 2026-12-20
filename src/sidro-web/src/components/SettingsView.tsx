@@ -1,7 +1,33 @@
 import { useEffect, useState } from 'react';
-import { Bot, Copy, KeyRound, Lock, Plus, ShieldCheck, Trash2 } from 'lucide-react';
+import {
+  Bot,
+  Cloud,
+  Copy,
+  Download,
+  HardDrive,
+  KeyRound,
+  Lock,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  ShieldCheck,
+  Smartphone,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
 import { api } from '../api';
-import type { AiConnection, AuditLogEntry, Category, CreatedAiConnectionResponse, PrivacyRule, Status } from '../types';
+import type {
+  AiConnection,
+  AuditLogEntry,
+  BackupsListResponse,
+  Category,
+  ConflictEntry,
+  CreatedAiConnectionResponse,
+  PairedDevice,
+  PrivacyRule,
+  Status,
+  SyncStatus,
+} from '../types';
 
 interface Props {
   categories: Category[];
@@ -20,6 +46,21 @@ export function SettingsView({ categories, statuses, onReferenceChanged, onNotif
   const [newConnWrite, setNewConnWrite] = useState(false);
   const [createdMcp, setCreatedMcp] = useState<CreatedAiConnectionResponse | null>(null);
 
+  // Phase 7: Sync, Devices & Conflicts
+  const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
+  const [syncUrlInput, setSyncUrlInput] = useState('');
+  const [syncTokenInput, setSyncTokenInput] = useState('');
+  const [syncingNow, setSyncingNow] = useState(false);
+  const [devices, setDevices] = useState<PairedDevice[]>([]);
+  const [newDeviceName, setNewDeviceName] = useState('');
+  const [newDevicePlatform, setNewDevicePlatform] = useState('desktop');
+  const [pairedToken, setPairedToken] = useState<{ name: string; token: string } | null>(null);
+  const [conflicts, setConflicts] = useState<ConflictEntry[]>([]);
+
+  // Phase 10: Backups & Auto-Triage
+  const [backups, setBackups] = useState<BackupsListResponse | null>(null);
+  const [runningBackup, setRunningBackup] = useState(false);
+
   // New category form
   const [catName, setCatName] = useState('');
   const [catColor, setCatColor] = useState('#0D9488');
@@ -36,16 +77,25 @@ export function SettingsView({ categories, statuses, onReferenceChanged, onNotif
   const [ruleAccess, setRuleAccess] = useState<'allow' | 'deny'>('deny');
 
   const loadExtra = async () => {
-    const [s, r, c, a] = await Promise.all([
+    const [s, r, c, a, ss, d, cf, bk] = await Promise.all([
       api.getSettings(),
       api.listPrivacyRules(),
       api.listAiConnections(),
       api.getAuditLog(30),
+      api.getSyncStatus(),
+      api.listDevices(),
+      api.listConflicts(),
+      api.listBackups(),
     ]);
     setSettings(s);
     setRules(r);
     setAiConns(c);
     setAuditEntries(a);
+    setSyncStatus(ss);
+    setSyncUrlInput(ss.serverUrl ?? '');
+    setDevices(d);
+    setConflicts(cf);
+    setBackups(bk);
   };
 
   useEffect(() => {
@@ -610,6 +660,343 @@ export function SettingsView({ categories, statuses, onReferenceChanged, onNotif
           ))}
         </div>
       </div>
+
+      {/* Phase 10: Backup, Restore & Readable Export */}
+      <div className="settings-section">
+        <h2 style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+          <HardDrive size={16} color="var(--accent)" /> Backup, vraćanje i čitljivi izvoz
+        </h2>
+        <p style={{ margin: '0 0 12px', fontSize: 12.5, color: 'var(--text-muted)' }}>
+          Automatski dnevni backup snima obje baze (<code>sidro.db</code> i <code>sidro-vault.db</code>) + priloge
+          (čuva 14 dnevnih i 8 sedmičnih kopija). Preporuka: postavi folder koji se sinhronizuje (npr. OneDrive ili Google Drive).
+        </p>
+
+        <form className="inline-form" style={{ marginBottom: 12 }} onSubmit={handleSaveSettings}>
+          <input
+            className="input-control"
+            style={{ flex: 1, minWidth: 220 }}
+            placeholder={backups?.folder ?? 'Folder za backup…'}
+            value={settings.backup_folder ?? backups?.folder ?? ''}
+            onChange={(e) => setSettings({ ...settings, backup_folder: e.target.value })}
+          />
+          <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12.5 }}>
+            <input
+              type="checkbox"
+              checked={(settings.backup_enabled ?? 'true') === 'true'}
+              onChange={(e) => setSettings({ ...settings, backup_enabled: e.target.checked ? 'true' : 'false' })}
+            />
+            Automatski dnevni backup
+          </label>
+          <button type="submit" className="btn btn-sm">Sačuvaj putanju</button>
+        </form>
+
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 14 }}>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            disabled={runningBackup}
+            onClick={async () => {
+              setRunningBackup(true);
+              try {
+                const res = await api.createBackup();
+                await loadExtra();
+                onNotify(`Backup napravljen (${res.snapshot.id}).`);
+              } catch (err) {
+                onNotify(err instanceof Error ? err.message : 'Backup nije uspio.');
+              } finally {
+                setRunningBackup(false);
+              }
+            }}
+          >
+            <HardDrive size={14} /> {runningBackup ? 'Pravim backup…' : 'Napravi backup odmah'}
+          </button>
+
+          <a className="btn btn-sm" href={api.exportZipUrl()} download>
+            <Download size={14} /> Čitljivi izvoz (.zip — JSON + prilozi)
+          </a>
+        </div>
+
+        <div className="settings-list">
+          {(!backups || backups.snapshots.length === 0) && (
+            <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>Još nema snimljenih backup kopija.</div>
+          )}
+          {backups?.snapshots.map((snap) => (
+            <div key={snap.id} className="settings-row">
+              <div>
+                <strong>{snap.id}</strong>
+                <span className="cat-chip" style={{ marginLeft: 8 }}>
+                  {(snap.sizeBytes / 1024).toFixed(0)} KB
+                </span>
+                {snap.hasVaultDb && <span className="cat-chip" style={{ marginLeft: 6 }}>+ Sef</span>}
+                <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 }}>
+                  {new Date(snap.createdAt).toLocaleString('bs-BA')}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={async () => {
+                  if (!window.confirm(`Vratiti bazu na backup kopiju "${snap.id}"?`)) return;
+                  try {
+                    const r = await api.restoreBackup(snap.id);
+                    await onReferenceChanged();
+                    onNotify(`Vraćen backup ${r.snapshotId} (${r.itemsCount} stavki).`);
+                  } catch (err) {
+                    onNotify(err instanceof Error ? err.message : 'Vraćanje nije uspjelo.');
+                  }
+                }}
+              >
+                <RotateCcw size={13} /> Vrati
+              </button>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Phase 7: Sync, Paired Devices & Conflict Log */}
+      <div className="settings-section">
+        <h2 style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+          <Cloud size={16} color="var(--accent)" /> Sinhronizacija, uređaji i konflikti
+        </h2>
+
+        {syncStatus && (
+          <div className="email-meta-card" style={{ marginBottom: 12 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+              <div>
+                <strong>Režim: {syncStatus.mode}</strong> · Redni broj (seq): <code>{syncStatus.lastPullSeq}</code> · Čeka
+                slanje: <strong>{syncStatus.pendingChanges}</strong> · Nedostaje priloga: <strong>{syncStatus.missingBlobs}</strong>
+              </div>
+              {syncStatus.enabled && (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={syncingNow}
+                  onClick={async () => {
+                    setSyncingNow(true);
+                    try {
+                      const s = await api.syncNow();
+                      await Promise.all([loadExtra(), onReferenceChanged()]);
+                      onNotify(`Sinhronizovano: poslano ${s.pushedAccepted}, preuzeto ${s.pulledApplied}.`);
+                    } catch (err) {
+                      onNotify(err instanceof Error ? err.message : 'Greška sinhronizacije.');
+                    } finally {
+                      setSyncingNow(false);
+                    }
+                  }}
+                >
+                  <RefreshCw size={13} /> {syncingNow ? 'Sinhronizacija…' : 'Sinhronizuj sada'}
+                </button>
+              )}
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+              Zadnja sinhronizacija:{' '}
+              {syncStatus.lastSyncAt ? new Date(syncStatus.lastSyncAt).toLocaleString('bs-BA') : 'Nikad'}
+              {syncStatus.lastError ? ` · Greška: ${syncStatus.lastError}` : ''}
+            </div>
+          </div>
+        )}
+
+        <form
+          className="inline-form"
+          style={{ marginBottom: 14 }}
+          onSubmit={async (e) => {
+            e.preventDefault();
+            try {
+              await api.configureSync(syncUrlInput.trim(), syncTokenInput.trim() || undefined);
+              setSyncTokenInput('');
+              await loadExtra();
+              onNotify('Podešavanja sinhronizacije sačuvana.');
+            } catch (err) {
+              onNotify(err instanceof Error ? err.message : 'Greška pri snimanju sync postavki.');
+            }
+          }}
+        >
+          <input
+            className="input-control"
+            style={{ flex: 1, minWidth: 200 }}
+            placeholder="Adresa Sidro servera (npr. https://sidro.tvojadomena.ba)"
+            value={syncUrlInput}
+            onChange={(e) => setSyncUrlInput(e.target.value)}
+          />
+          <input
+            type="password"
+            className="input-control"
+            style={{ flex: 1, minWidth: 180 }}
+            placeholder="Token uređaja (sidro_dev_...)"
+            value={syncTokenInput}
+            onChange={(e) => setSyncTokenInput(e.target.value)}
+          />
+          <button type="submit" className="btn btn-sm btn-primary">Poveži server</button>
+        </form>
+
+        <h3 style={{ fontSize: 13.5, margin: '12px 0 8px', display: 'flex', alignItems: 'center', gap: 6 }}>
+          <Smartphone size={14} /> Upareni uređaji (na serveru)
+        </h3>
+        <form
+          className="inline-form"
+          style={{ marginBottom: 10 }}
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!newDeviceName.trim()) return;
+            const res = await api.pairDevice(newDeviceName.trim(), newDevicePlatform);
+            setPairedToken({ name: res.device.name, token: res.deviceToken });
+            setNewDeviceName('');
+            await loadExtra();
+            onNotify('Uređaj uparen — kopiraj token odmah.');
+          }}
+        >
+          <input
+            className="input-control"
+            placeholder="Naziv uređaja (npr. Laptop, Android)…"
+            value={newDeviceName}
+            onChange={(e) => setNewDeviceName(e.target.value)}
+          />
+          <select className="select-control" value={newDevicePlatform} onChange={(e) => setNewDevicePlatform(e.target.value)}>
+            <option value="desktop">Laptop / Desktop</option>
+            <option value="android">Android mobitel</option>
+          </select>
+          <button type="submit" className="btn btn-sm btn-primary">
+            <Plus size={14} /> Upari uređaj
+          </button>
+        </form>
+
+        {pairedToken && (
+          <div className="proposal-card" style={{ marginBottom: 10 }}>
+            <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 6 }}>
+              Token za uređaj “{pairedToken.name}” (prikazuje se SAMO JEDNOM):
+            </div>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <code style={{ fontFamily: 'var(--font-mono)', fontSize: 11.5, background: '#fff', padding: '5px 8px', borderRadius: 6, border: '1px solid var(--border)', wordBreak: 'break-all' }}>
+                {pairedToken.token}
+              </code>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={() => {
+                  void navigator.clipboard.writeText(pairedToken.token);
+                  onNotify('Token uređaja kopiran.');
+                }}
+              >
+                <Copy size={13} /> Kopiraj
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="settings-list">
+          {devices.map((d) => (
+            <div key={d.id} className="settings-row">
+              <div>
+                <strong>{d.name}</strong> <span className="cat-chip">{d.platform}</span>{' '}
+                {!d.isActive && <span className="private-chip">Opozvan</span>}
+                <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                  seq: {d.lastPullSeq} · Zadnji kontakt: {d.lastSeenAt ? new Date(d.lastSeenAt).toLocaleString('bs-BA') : 'Nikad'}
+                </div>
+              </div>
+              {d.isActive && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  onClick={async () => {
+                    await api.revokeDevice(d.id);
+                    await loadExtra();
+                    onNotify('Uređaj opozvan.');
+                  }}
+                >
+                  <Trash2 size={14} />
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+
+        {conflicts.length > 0 && (
+          <>
+            <h3 style={{ fontSize: 13.5, margin: '14px 0 8px' }}>Dnevnik konflikata ({conflicts.length})</h3>
+            <div className="settings-list">
+              {conflicts.map((cf) => (
+                <div key={cf.id} className="settings-row">
+                  <div>
+                    <span className="cat-chip">{cf.tableName}</span> <code>{cf.rowId.slice(0, 12)}…</code>
+                    <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 }}>
+                      Pobijedio: {cf.winnerDevice} · Izgubio: {cf.loserDevice} · {new Date(cf.createdAt).toLocaleString('bs-BA')}
+                    </div>
+                  </div>
+                  {cf.restoredAt ? (
+                    <span className="cat-chip">Vraćeno</span>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={async () => {
+                        await api.restoreConflict(cf.id);
+                        await Promise.all([loadExtra(), onReferenceChanged()]);
+                        onNotify('Gubitnička verzija je vraćena.');
+                      }}
+                    >
+                      <RotateCcw size={13} /> Vrati verziju
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* Phase 10: Optional Automatic AI Triage (disabled by default) */}
+      <form className="settings-section" onSubmit={handleSaveSettings}>
+        <h2 style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+          <Sparkles size={16} color="var(--accent)" /> Automatska AI trijaža (opcionalno)
+        </h2>
+        <p style={{ margin: '0 0 12px', fontSize: 12.5, color: 'var(--text-muted)' }}>
+          Isključeno po defaultu. Kada uključiš, nove dozvoljene stavke (<code>ai_access = allow</code>) automatski dobijaju
+          AI prijedlog preko bilo kojeg OpenAI-kompatibilnog ili lokalnog Ollama/LM Studio API-ja.
+        </p>
+        <div style={{ display: 'grid', gap: 10, marginBottom: 12 }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+            <input
+              type="checkbox"
+              checked={(settings.auto_triage_enabled ?? 'false') === 'true'}
+              onChange={(e) => setSettings({ ...settings, auto_triage_enabled: e.target.checked ? 'true' : 'false' })}
+            />
+            Omogući automatsku pozadinsku trijažu
+          </label>
+          <div className="detail-grid">
+            <div className="field-group">
+              <label className="field-label">API adresa (OpenAI format)</label>
+              <input
+                className="input-control"
+                placeholder="http://127.0.0.1:11434/v1 ili https://api.openai.com/v1"
+                value={settings.auto_triage_url ?? ''}
+                onChange={(e) => setSettings({ ...settings, auto_triage_url: e.target.value })}
+              />
+            </div>
+            <div className="field-group">
+              <label className="field-label">Model</label>
+              <input
+                className="input-control"
+                placeholder="npr. llama3.2 ili gpt-4o-mini"
+                value={settings.auto_triage_model ?? ''}
+                onChange={(e) => setSettings({ ...settings, auto_triage_model: e.target.value })}
+              />
+            </div>
+          </div>
+          <div className="field-group">
+            <label className="field-label">
+              API ključ {settings.auto_triage_has_key === 'true' ? '(već sačuvan — ostavi prazno da ostane isti)' : '(opcionalno za lokalne modele)'}
+            </label>
+            <input
+              type="password"
+              className="input-control"
+              placeholder="sk-..."
+              value={settings.auto_triage_api_key ?? ''}
+              onChange={(e) => setSettings({ ...settings, auto_triage_api_key: e.target.value })}
+            />
+          </div>
+        </div>
+        <button type="submit" className="btn btn-primary btn-sm">Sačuvaj postavke trijaže</button>
+      </form>
     </div>
   );
 }

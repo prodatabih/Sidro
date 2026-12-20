@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.FileProviders;
 using Serilog;
 using Sidro.Api.Endpoints;
@@ -10,6 +11,7 @@ namespace Sidro.Api;
 
 public sealed class SidroHostConfig
 {
+    public string Mode { get; set; } = "Standalone"; // Standalone | Server
     public string ListenUrl { get; set; } = "http://127.0.0.1:5180";
     public string? DataDirectory { get; set; }
     public string? WebRootPath { get; set; }
@@ -18,6 +20,7 @@ public sealed class SidroHostConfig
     public bool RequireHostValidation { get; set; } = true;
     public bool EnableWatchedFolder { get; set; } = true;
     public bool EnableOcrWorker { get; set; } = true;
+    public bool EnableBackgroundWorkers { get; set; } = true;
     public IHotkeyRebindHandler? HotkeyRebindHandler { get; set; }
 }
 
@@ -28,6 +31,9 @@ public static class SidroApiHost
         hostConfig ??= new SidroHostConfig();
 
         var builder = WebApplication.CreateBuilder(args);
+
+        var mode = builder.Configuration["Sidro:Mode"] ?? hostConfig.Mode;
+        var isServerMode = string.Equals(mode, "Server", StringComparison.OrdinalIgnoreCase);
 
         var dataDir = hostConfig.DataDirectory
                       ?? builder.Configuration["Sidro:DataDirectory"]
@@ -44,7 +50,8 @@ public static class SidroApiHost
         var authOptions = new SidroAuthOptions
         {
             FixedLocalApiKey = hostConfig.FixedLocalApiKey ?? builder.Configuration["Sidro:LocalApiKey"],
-            RequireHostValidation = hostConfig.RequireHostValidation &&
+            RequireHostValidation = !isServerMode &&
+                                    hostConfig.RequireHostValidation &&
                                     !string.Equals(builder.Configuration["Sidro:DisableHostValidation"], "true", StringComparison.OrdinalIgnoreCase)
         };
 
@@ -66,16 +73,27 @@ public static class SidroApiHost
             builder.WebHost.UseUrls(listenUrl);
         }
 
+        builder.Services.Configure<ForwardedHeadersOptions>(opts =>
+        {
+            opts.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto | ForwardedHeaders.XForwardedHost;
+            opts.KnownIPNetworks.Clear();
+            opts.KnownProxies.Clear();
+        });
+
         builder.Services.AddSidroData(dataOptions);
         builder.Services.AddSingleton(new Sidro.Vault.VaultOptions
         {
             VaultDbPath = Path.Combine(dataOptions.DataDirectory, "sidro-vault.db"),
-            DeviceId = "local"
+            DeviceId = isServerMode ? "server" : "local"
         });
         builder.Services.AddSingleton<Sidro.Vault.VaultStore>();
         builder.Services.AddSidroMcp();
         builder.Services.AddSingleton(authOptions);
         builder.Services.AddSingleton(sp => new SidroAuthService(authOptions, dataOptions.DataDirectory));
+        builder.Services.AddScoped<ServerAccountService>();
+        builder.Services.AddScoped<SyncServerService>();
+        builder.Services.AddScoped<SyncClientService>();
+        builder.Services.AddScoped<BackupService>();
         builder.Services.AddSingleton<OcrSignal>();
         builder.Services.AddSingleton<IOcrEngine, TesseractOcrEngine>();
         builder.Services.AddSingleton<IHotkeyRebindHandler>(hostConfig.HotkeyRebindHandler ?? new NoOpHotkeyRebindHandler());
@@ -87,10 +105,25 @@ public static class SidroApiHost
             builder.Services.AddHostedService(sp => sp.GetRequiredService<OcrBackgroundService>());
         }
 
-        if (hostConfig.EnableWatchedFolder && !string.Equals(builder.Configuration["Sidro:DisableWatchedFolder"], "true", StringComparison.OrdinalIgnoreCase))
+        if (!isServerMode && hostConfig.EnableWatchedFolder && !string.Equals(builder.Configuration["Sidro:DisableWatchedFolder"], "true", StringComparison.OrdinalIgnoreCase))
         {
             builder.Services.AddHostedService<WatchedFolderService>();
         }
+
+        if (hostConfig.EnableBackgroundWorkers)
+        {
+            builder.Services.AddHostedService<BackupBackgroundService>();
+            builder.Services.AddHostedService<AutoTriageBackgroundService>();
+            if (!isServerMode)
+            {
+                builder.Services.AddHostedService<SyncBackgroundService>();
+            }
+        }
+
+        var extraOrigins = (builder.Configuration["Sidro:AllowedOrigins"] ?? string.Empty)
+            .Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(o => o.TrimEnd('/'))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         builder.Services.AddCors(options =>
         {
@@ -100,7 +133,8 @@ public static class SidroApiHost
                     origin.StartsWith("http://127.0.0.1", StringComparison.OrdinalIgnoreCase) ||
                     origin.StartsWith("http://localhost", StringComparison.OrdinalIgnoreCase) ||
                     origin.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase) ||
-                    origin.StartsWith("edge-extension://", StringComparison.OrdinalIgnoreCase))
+                    origin.StartsWith("edge-extension://", StringComparison.OrdinalIgnoreCase) ||
+                    extraOrigins.Contains(origin.TrimEnd('/')))
                     .AllowAnyHeader()
                     .AllowAnyMethod()
                     .AllowCredentials();
@@ -125,12 +159,25 @@ public static class SidroApiHost
                 var auth = app.Services.GetRequiredService<SidroAuthService>();
                 auth.SetExtensionKeyHashHex(extHash);
             }
+
+            // Optional bootstrap password in Server mode (Sidro:AccountPassword env var)
+            var bootstrapPassword = builder.Configuration["Sidro:AccountPassword"];
+            if (!string.IsNullOrWhiteSpace(bootstrapPassword))
+            {
+                var acct = scope.ServiceProvider.GetRequiredService<ServerAccountService>();
+                if (!acct.IsAccountConfiguredAsync().GetAwaiter().GetResult())
+                {
+                    acct.ConfigureAccountPasswordAsync(bootstrapPassword, builder.Configuration["Sidro:TotpSecret"])
+                        .GetAwaiter().GetResult();
+                }
+            }
         }
 
+        app.UseForwardedHeaders();
         app.UseCors();
         app.UseMiddleware<SidroSecurityMiddleware>();
 
-        app.MapSidroApi();
+        app.MapSidroApi(isServerMode ? "Server" : "Standalone");
         app.MapMcp("/mcp");
 
         // Serve static React Web UI if present

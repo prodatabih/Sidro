@@ -1,0 +1,22 @@
+services:
+  sidro:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    container_name: sidro-server
+    restart: unless-stopped
+    # Binds strictly to localhost so public traffic ALWAYS goes through TLS reverse proxy (Nginx/Caddy)
+    ports:
+      - "127.0.0.1:5181:5180"
+    environment:
+      Sidro__Mode: Server
+      Sidro__ListenUrl: http://0.0.0.0:5180
+      Sidro__DataDirectory: /data
+      Sidro__AllowedOrigins: "${SIDRO_ALLOWED_ORIGINS}"
+      Sidro__AccountPassword: "${SIDRO_ACCOUNT_PASSWORD}"
+      Sidro__TotpSecret: "${SIDRO_TOTP_SECRET:-}"
+    volumes:
+      - sidro_data:/data
+
+volumes:
+  sidro_data:

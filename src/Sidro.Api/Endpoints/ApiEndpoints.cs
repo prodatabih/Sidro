@@ -20,7 +20,7 @@ public static class ApiEndpoints
         "image/webp"
     };
 
-    public static void MapSidroApi(this WebApplication app)
+    public static void MapSidroApi(this WebApplication app, string mode = "Standalone")
     {
         var api = app.MapGroup("/api");
 
@@ -46,6 +46,50 @@ public static class ApiEndpoints
             return Results.Ok(new { authenticated = true, actor = "web" });
         });
 
+        api.MapPost("/auth/login", async (LoginRequest? req, ServerAccountService accounts, ReferenceRepository refs, HttpContext ctx, CancellationToken ct) =>
+        {
+            var clientKey = ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+            var res = await accounts.LoginAsync(clientKey, req?.Password, req?.TotpCode, ct);
+
+            if (res.RateLimited)
+            {
+                return Results.Json(new { code = res.ErrorCode ?? "rate_limited", message = res.ErrorMessage },
+                    statusCode: StatusCodes.Status429TooManyRequests);
+            }
+
+            if (!res.Success || string.IsNullOrEmpty(res.SessionToken))
+            {
+                return Results.Json(new { code = res.ErrorCode ?? "unauthorized", message = res.ErrorMessage ?? "Neuspješna prijava." },
+                    statusCode: StatusCodes.Status401Unauthorized);
+            }
+
+            ctx.Response.Cookies.Append(SidroAuthService.SessionCookieName, res.SessionToken, new CookieOptions
+            {
+                HttpOnly = true,
+                SameSite = SameSiteMode.Strict,
+                Secure = ctx.Request.IsHttps,
+                Path = "/",
+                MaxAge = TimeSpan.FromDays(14)
+            });
+
+            await refs.WriteAuditAsync("account_login", "account", null, null, ct);
+            return Results.Ok(new { authenticated = true, actor = "account", mode });
+        });
+
+        api.MapPost("/auth/account-password", async (ConfigureAccountRequest req, ServerAccountService accounts, ReferenceRepository refs, CancellationToken ct) =>
+        {
+            try
+            {
+                await accounts.ConfigureAccountPasswordAsync(req.Password ?? "", req.TotpSecret, ct);
+                await refs.WriteAuditAsync("account_password_updated", "local", null, null, ct);
+                return Results.Ok(new { configured = true });
+            }
+            catch (ArgumentException ex)
+            {
+                return Results.Json(new { code = "validation_error", message = ex.Message }, statusCode: StatusCodes.Status400BadRequest);
+            }
+        });
+
         api.MapPost("/auth/logout", (SidroAuthService auth, HttpContext ctx) =>
         {
             if (ctx.Request.Cookies.TryGetValue(SidroAuthService.SessionCookieName, out var token))
@@ -59,7 +103,7 @@ public static class ApiEndpoints
         api.MapGet("/auth/me", (HttpContext ctx) =>
         {
             var actor = ctx.Items[SidroSecurityMiddleware.ActorItemKey]?.ToString() ?? "unknown";
-            return Results.Ok(new { authenticated = true, actor, mode = "Standalone", version = "3.0.0" });
+            return Results.Ok(new { authenticated = true, actor, mode, version = "3.0.0" });
         });
 
         api.MapPost("/auth/extension-key", async (SidroAuthService auth, ReferenceRepository refs, CancellationToken ct) =>
@@ -566,8 +610,14 @@ public static class ApiEndpoints
         api.MapGet("/settings", async (ReferenceRepository refs, CancellationToken ct) =>
         {
             var all = await refs.GetSettingsAsync(ct);
-            // Never return secret hashes
+            var hasAutoTriageKey = !string.IsNullOrWhiteSpace(all.GetValueOrDefault("auto_triage_api_key"));
+            // Never return secret hashes or raw API/device tokens
             all.Remove("ext_token_hash");
+            all.Remove("server_password_hash");
+            all.Remove("server_totp_secret");
+            all.Remove("sync_device_token");
+            all.Remove("auto_triage_api_key");
+            all["auto_triage_has_key"] = hasAutoTriageKey ? "true" : "false";
             return Results.Ok(all);
         });
 
@@ -581,7 +631,9 @@ public static class ApiEndpoints
             {
                 "hotkey", "watched_folder", "watched_folder_enabled",
                 "ai_default_manual", "ai_default_email", "ai_default_pdf",
-                "ocr_languages"
+                "ocr_languages",
+                "backup_folder", "backup_enabled",
+                "auto_triage_enabled", "auto_triage_url", "auto_triage_model", "auto_triage_api_key"
             };
 
             string? normalizedHotkey = null;
@@ -604,6 +656,9 @@ public static class ApiEndpoints
             foreach (var (k, v) in updates)
             {
                 if (!allowedKeys.Contains(k)) continue;
+                // Keep existing auto_triage_api_key if UI sends empty placeholder
+                if (k == "auto_triage_api_key" && string.IsNullOrWhiteSpace(v))
+                    continue;
                 var val = k == "hotkey" && !string.IsNullOrWhiteSpace(normalizedHotkey)
                     ? normalizedHotkey
                     : (v ?? string.Empty);
@@ -611,7 +666,13 @@ public static class ApiEndpoints
             }
 
             var all = await refs.GetSettingsAsync(ct);
+            var hasAutoTriageKey = !string.IsNullOrWhiteSpace(all.GetValueOrDefault("auto_triage_api_key"));
             all.Remove("ext_token_hash");
+            all.Remove("server_password_hash");
+            all.Remove("server_totp_secret");
+            all.Remove("sync_device_token");
+            all.Remove("auto_triage_api_key");
+            all["auto_triage_has_key"] = hasAutoTriageKey ? "true" : "false";
             return Results.Ok(all);
         });
 
@@ -864,9 +925,218 @@ public static class ApiEndpoints
                 ? Results.NoContent()
                 : Results.Json(new { code = "not_found", message = "Zapis u Sefu nije pronađen." }, statusCode: StatusCodes.Status404NotFound);
         });
+
+        // --- Devices Pairing (Phase 7) ---
+        api.MapPost("/devices/pair", async (PairDeviceRequest req, ServerAccountService accounts, ReferenceRepository refs, CancellationToken ct) =>
+        {
+            try
+            {
+                var paired = await accounts.PairDeviceAsync(req.Name ?? "", req.Platform ?? "desktop", ct);
+                await refs.WriteAuditAsync("device_paired", "local", paired.Device.Id, paired.Device.Name, ct);
+                return Results.Created($"/api/devices/{paired.Device.Id}", paired);
+            }
+            catch (ArgumentException ex)
+            {
+                return Results.Json(new { code = "validation_error", message = ex.Message }, statusCode: StatusCodes.Status400BadRequest);
+            }
+        });
+
+        api.MapGet("/devices", async (ServerAccountService accounts, CancellationToken ct) =>
+            Results.Ok(await accounts.ListDevicesAsync(ct)));
+
+        api.MapDelete("/devices/{id}", async (string id, ServerAccountService accounts, ReferenceRepository refs, CancellationToken ct) =>
+        {
+            var revoked = await accounts.RevokeDeviceAsync(id, ct);
+            if (!revoked)
+                return Results.Json(new { code = "not_found", message = "Uređaj nije pronađen." }, statusCode: StatusCodes.Status404NotFound);
+            await refs.WriteAuditAsync("device_revoked", "local", id, null, ct);
+            return Results.NoContent();
+        });
+
+        // --- Sync Protocol (Phase 7) ---
+        api.MapPost("/sync/push", async (SyncPushRequest req, SyncServerService sync, HttpContext ctx, CancellationToken ct) =>
+        {
+            try
+            {
+                var deviceId = ctx.Items[SidroSecurityMiddleware.DeviceIdItemKey]?.ToString();
+                var res = await sync.PushAsync(req, deviceId, ct);
+                return Results.Ok(res);
+            }
+            catch (SchemaMismatchException ex)
+            {
+                return Results.Json(new { code = "schema_mismatch", message = ex.Message }, statusCode: StatusCodes.Status409Conflict);
+            }
+            catch (ArgumentException ex)
+            {
+                return Results.Json(new { code = "validation_error", message = ex.Message }, statusCode: StatusCodes.Status400BadRequest);
+            }
+        });
+
+        api.MapGet("/sync/pull", async (long? since, int? limit, int? schemaVersion, SyncServerService sync, HttpContext ctx, CancellationToken ct) =>
+        {
+            try
+            {
+                var deviceId = ctx.Items[SidroSecurityMiddleware.DeviceIdItemKey]?.ToString();
+                var res = await sync.PullAsync(
+                    since ?? 0,
+                    limit ?? SyncServerService.MaxBatchSize,
+                    schemaVersion ?? SidroDatabaseInitializer.CurrentSchemaVersion,
+                    deviceId,
+                    ct);
+                return Results.Ok(res);
+            }
+            catch (SchemaMismatchException ex)
+            {
+                return Results.Json(new { code = "schema_mismatch", message = ex.Message }, statusCode: StatusCodes.Status409Conflict);
+            }
+        });
+
+        api.MapGet("/sync/conflicts", async (SyncServerService sync, CancellationToken ct) =>
+            Results.Ok(await sync.ListConflictsAsync(ct)));
+
+        api.MapPost("/sync/conflicts/{id}/restore", async (string id, SyncServerService sync, ReferenceRepository refs, CancellationToken ct) =>
+        {
+            try
+            {
+                var restored = await sync.RestoreConflictAsync(id, ct);
+                if (restored == null)
+                    return Results.Json(new { code = "not_found", message = "Konflikt nije pronađen." }, statusCode: StatusCodes.Status404NotFound);
+                await refs.WriteAuditAsync("conflict_restored", "local", id, restored.TableName, ct);
+                return Results.Ok(restored);
+            }
+            catch (NotSupportedException ex)
+            {
+                return Results.Json(new { code = "not_supported", message = ex.Message }, statusCode: StatusCodes.Status400BadRequest);
+            }
+        });
+
+        api.MapGet("/sync/status", async (SyncClientService client, CancellationToken ct) =>
+            Results.Ok(await client.GetStatusAsync(mode, ct)));
+
+        api.MapPost("/sync/configure", async (ConfigureSyncRequest req, SyncClientService client, CancellationToken ct) =>
+        {
+            await client.ConfigureRemoteAsync(req.ServerUrl, req.DeviceToken, ct);
+            return Results.Ok(await client.GetStatusAsync(mode, ct));
+        });
+
+        api.MapPost("/sync/now", async (SyncClientService client, CancellationToken ct) =>
+        {
+            try
+            {
+                var summary = await client.SyncWithConfiguredServerAsync(ct);
+                return Results.Ok(summary);
+            }
+            catch (SchemaMismatchException ex)
+            {
+                return Results.Json(new { code = "schema_mismatch", message = ex.Message }, statusCode: StatusCodes.Status409Conflict);
+            }
+            catch (Exception ex)
+            {
+                return Results.Json(new { code = "sync_error", message = ex.Message }, statusCode: StatusCodes.Status400BadRequest);
+            }
+        });
+
+        // --- Content-Addressed Blobs Sync (Phase 7) ---
+        api.MapMethods("/blobs/{sha256}", ["HEAD"], (string sha256, BlobStore blobs) =>
+        {
+            if (sha256.Length != 64 || !blobs.Exists(sha256))
+                return Results.NotFound();
+            return Results.Ok();
+        });
+
+        api.MapGet("/blobs/{sha256}", (string sha256, BlobStore blobs, HttpContext ctx) =>
+        {
+            if (sha256.Length != 64)
+                return Results.Json(new { code = "invalid_hash", message = "Neispravan SHA-256 heš." }, statusCode: StatusCodes.Status400BadRequest);
+
+            var stream = blobs.OpenRead(sha256);
+            if (stream == null)
+                return Results.Json(new { code = "not_found", message = "Prilog nije pronađen na serveru." }, statusCode: StatusCodes.Status404NotFound);
+
+            ctx.Response.Headers["X-Content-Type-Options"] = "nosniff";
+            ctx.Response.Headers["Content-Security-Policy"] = "sandbox";
+            return Results.Stream(stream, "application/octet-stream", enableRangeProcessing: true);
+        });
+
+        api.MapPut("/blobs/{sha256}", async (string sha256, HttpRequest req, BlobStore blobs, SidroDbContext db, CancellationToken ct) =>
+        {
+            if (sha256.Length != 64)
+                return Results.Json(new { code = "invalid_hash", message = "Neispravan SHA-256 heš." }, statusCode: StatusCodes.Status400BadRequest);
+
+            using var ms = new MemoryStream();
+            await req.Body.CopyToAsync(ms, ct);
+            if (ms.Length > IngestService.MaxFileSizeBytes)
+                return Results.Json(new { code = "file_too_large", message = "Prilog prelazi 50 MB." }, statusCode: StatusCodes.Status413PayloadTooLarge);
+
+            var bytes = ms.ToArray();
+            var actualHash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
+            if (!string.Equals(actualHash, sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                return Results.Json(new { code = "hash_mismatch", message = "SHA-256 heš sadržaja ne odgovara traženom hešu." },
+                    statusCode: StatusCodes.Status422UnprocessableEntity);
+            }
+
+            await blobs.SaveAsync(bytes, ct);
+            var existing = await db.BlobStates.FirstOrDefaultAsync(b => b.Sha256 == actualHash, ct);
+            if (existing == null)
+            {
+                db.BlobStates.Add(new BlobStateEntity { Sha256 = actualHash, Present = true, SizeBytes = bytes.Length, UpdatedAt = SidroTime.UtcNow() });
+            }
+            else
+            {
+                existing.Present = true;
+                existing.SizeBytes = bytes.Length;
+                existing.UpdatedAt = SidroTime.UtcNow();
+            }
+            await db.SaveChangesAsync(ct);
+
+            return Results.Created($"/api/blobs/{actualHash}", new { sha256 = actualHash, sizeBytes = bytes.Length });
+        });
+
+        // --- Backup, Restore & Readable Export (Phase 10) ---
+        api.MapGet("/backups", async (BackupService backup, CancellationToken ct) =>
+        {
+            var folder = await backup.GetBackupDirectoryAsync(ct);
+            var snapshots = await backup.ListBackupsAsync(ct: ct);
+            return Results.Ok(new { folder, snapshots });
+        });
+
+        api.MapPost("/backup", async (BackupService backup, CancellationToken ct) =>
+        {
+            var result = await backup.CreateBackupAsync("manual", ct: ct);
+            return Results.Ok(result);
+        });
+
+        api.MapPost("/backups/restore", async (RestoreBackupRequest req, BackupService backup, CancellationToken ct) =>
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(req.SnapshotId))
+                    return Results.Json(new { code = "validation_error", message = "SnapshotId je obavezan." }, statusCode: StatusCodes.Status400BadRequest);
+
+                var res = await backup.RestoreIntoCurrentAsync(req.SnapshotId, ct: ct);
+                return Results.Ok(res);
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or ArgumentException)
+            {
+                return Results.Json(new { code = "not_found", message = ex.Message }, statusCode: StatusCodes.Status404NotFound);
+            }
+        });
+
+        api.MapGet("/export", async (BackupService backup, CancellationToken ct) =>
+        {
+            var zipBytes = await backup.ExportReadableZipAsync(ct);
+            var fileName = $"sidro-izvoz-{DateTime.UtcNow:yyyy-MM-dd}.zip";
+            return Results.File(zipBytes, "application/zip", fileName);
+        });
     }
 
     public sealed record ExchangeCodeRequest(string? Code);
+    public sealed record LoginRequest(string? Password, string? TotpCode);
+    public sealed record ConfigureAccountRequest(string? Password, string? TotpSecret);
+    public sealed record PairDeviceRequest(string? Name, string? Platform);
+    public sealed record ConfigureSyncRequest(string? ServerUrl, string? DeviceToken);
+    public sealed record RestoreBackupRequest(string? SnapshotId);
 
     public sealed record CreateItemRequest(
         string? RawLine,

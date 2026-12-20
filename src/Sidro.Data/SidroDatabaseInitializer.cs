@@ -198,6 +198,36 @@ public static class SidroDatabaseInitializer
             revoked_at   TEXT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS devices (
+            id            TEXT PRIMARY KEY,
+            name          TEXT NOT NULL,
+            platform      TEXT NOT NULL DEFAULT 'desktop',
+            token_hash    TEXT NOT NULL UNIQUE,
+            last_pull_seq INTEGER NOT NULL DEFAULT 0,
+            created_at    TEXT NOT NULL,
+            last_seen_at  TEXT NULL,
+            revoked_at    TEXT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS sync_seq (
+            id       INTEGER PRIMARY KEY CHECK (id = 1),
+            next_seq INTEGER NOT NULL DEFAULT 1
+        );
+        INSERT OR IGNORE INTO sync_seq (id, next_seq) VALUES (1, 1);
+
+        CREATE TABLE IF NOT EXISTS conflict_log (
+            id            TEXT PRIMARY KEY,
+            table_name    TEXT NOT NULL,
+            row_id        TEXT NOT NULL,
+            winner_json   TEXT NOT NULL,
+            loser_json    TEXT NOT NULL,
+            winner_device TEXT NOT NULL,
+            loser_device  TEXT NOT NULL,
+            created_at    TEXT NOT NULL,
+            restored_at   TEXT NULL
+        );
+        CREATE INDEX IF NOT EXISTS ix_conflict_log_created ON conflict_log(created_at DESC);
+
         CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
             item_id UNINDEXED,
             title,

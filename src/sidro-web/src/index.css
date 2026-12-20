@@ -1024,3 +1024,60 @@ button {
   border-radius: 999px;
   padding: 1px 7px;
 }
+
+/* Phase 8: Mobile PWA & Isolated WebVault responsive layout */
+.vault-mobile-grid {
+  display: grid;
+  grid-template-columns: 280px 1fr;
+  flex: 1;
+}
+
+@media (max-width: 768px) {
+  .app-shell {
+    grid-template-columns: 1fr;
+  }
+
+  .sidebar {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    flex-direction: row;
+    align-items: center;
+    overflow-x: auto;
+    padding: 8px 10px;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    gap: 8px;
+  }
+
+  .sidebar .nav-section,
+  .sidebar .sidebar-footer {
+    display: flex;
+    flex-direction: row;
+    gap: 4px;
+    margin: 0;
+    padding: 0;
+    border: none;
+  }
+
+  .sidebar .nav-heading,
+  .sidebar .brand-sub {
+    display: none;
+  }
+
+  .workspace-split.has-detail {
+    grid-template-columns: 1fr;
+  }
+
+  .detail-pane {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .vault-mobile-grid {
+    grid-template-columns: 1fr;
+  }
+}

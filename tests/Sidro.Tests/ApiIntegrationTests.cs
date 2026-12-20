@@ -69,6 +69,10 @@ public sealed class SidroTestHost : IAsyncDisposable
         builder.Services.AddSidroMcp();
         builder.Services.AddSingleton(authOptions);
         builder.Services.AddSingleton(new SidroAuthService(authOptions, tempDir));
+        builder.Services.AddScoped<ServerAccountService>();
+        builder.Services.AddScoped<SyncServerService>();
+        builder.Services.AddScoped<SyncClientService>();
+        builder.Services.AddScoped<BackupService>();
         builder.Services.AddSingleton<OcrSignal>();
         builder.Services.AddSingleton<IOcrEngine>(customOcr ?? new FakeOcrEngine());
         builder.Services.AddSingleton<IHotkeyRebindHandler>(hotkeyHandler ?? new NoOpHotkeyRebindHandler());

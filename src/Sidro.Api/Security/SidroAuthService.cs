@@ -75,9 +75,15 @@ public sealed class SidroAuthService
         if (!_oneTimeCodes.TryRemove(code.Trim(), out var expires) || expires < DateTimeOffset.UtcNow)
             return null;
 
+        return CreateSession("web", TimeSpan.FromDays(7));
+    }
+
+    public string CreateSession(string actor, TimeSpan lifetime)
+    {
+        CleanupExpired();
         var sessionToken = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
         var sessionHash = Convert.ToHexStringLower(Sha256Bytes(sessionToken));
-        _sessions[sessionHash] = new SessionInfo("web", DateTimeOffset.UtcNow.AddDays(7));
+        _sessions[sessionHash] = new SessionInfo(actor, DateTimeOffset.UtcNow.Add(lifetime));
         return sessionToken;
     }
 
