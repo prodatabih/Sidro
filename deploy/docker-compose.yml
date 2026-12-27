@@ -5,18 +5,22 @@ services:
       dockerfile: Dockerfile
     container_name: sidro-server
     restart: unless-stopped
-    # Binds strictly to localhost so public traffic ALWAYS goes through TLS reverse proxy (Nginx/Caddy)
-    ports:
-      - "127.0.0.1:5181:5180"
+    # Contabo standard: bez izlaganja portova na hostu — saobraćaj ide isključivo preko Caddy-ja na mreži web_proxy
     environment:
       Sidro__Mode: Server
       Sidro__ListenUrl: http://0.0.0.0:5180
       Sidro__DataDirectory: /data
-      Sidro__AllowedOrigins: "${SIDRO_ALLOWED_ORIGINS}"
+      Sidro__AllowedOrigins: "${SIDRO_ALLOWED_ORIGINS:-https://sidro.biztools.ba,https://sef.biztools.ba}"
       Sidro__AccountPassword: "${SIDRO_ACCOUNT_PASSWORD}"
       Sidro__TotpSecret: "${SIDRO_TOTP_SECRET:-}"
     volumes:
       - sidro_data:/data
+    networks:
+      - web_proxy
 
 volumes:
   sidro_data:
+
+networks:
+  web_proxy:
+    external: true

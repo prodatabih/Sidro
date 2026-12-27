@@ -1,17 +1,20 @@
-# Caddy reverse proxy konfiguracija za Hetzner (automatski Let's Encrypt HTTPS)
-# Zamijeni tvojadomena.ba svojom domenom i dodaj u svoj postojeći Caddyfile
+# Dodati na kraj /opt/proxy/Caddyfile na Contabo serveru (kontejner caddy-proxy)
+# Provjera i reload bez prekida rada ostalih servisa:
+#   docker exec caddy-proxy caddy validate --config /etc/caddy/Caddyfile
+#   docker exec caddy-proxy caddy reload --config /etc/caddy/Caddyfile
 
-sidro.tvojadomena.ba {
+sidro.biztools.ba {
     encode gzip zstd
     header {
         Strict-Transport-Security "max-age=31536000; includeSubDomains"
         X-Content-Type-Options "nosniff"
         Referrer-Policy "strict-origin-when-cross-origin"
     }
-    reverse_proxy 127.0.0.1:5181
+    reverse_proxy sidro-server:5180
 }
 
-sef.tvojadomena.ba {
+# Strogo izolovani origin isključivo za Sef na mobitelu/webu (nikad ne prikazuje mailove ni priloge)
+sef.biztools.ba {
     encode gzip zstd
     header {
         Strict-Transport-Security "max-age=31536000; includeSubDomains"
@@ -19,5 +22,10 @@ sef.tvojadomena.ba {
         X-Frame-Options "DENY"
         Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self';"
     }
-    reverse_proxy 127.0.0.1:5181
+
+    # Dodatna odbrana na proxy sloju: rute za mailove, priloge i MCP nisu dostupne sa sef.biztools.ba
+    @blocked path /api/items* /api/attachments* /api/ingest* /mcp*
+    respond @blocked 404
+
+    reverse_proxy sidro-server:5180
 }

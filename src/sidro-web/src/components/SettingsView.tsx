@@ -814,7 +814,7 @@ export function SettingsView({ categories, statuses, onReferenceChanged, onNotif
           <input
             className="input-control"
             style={{ flex: 1, minWidth: 200 }}
-            placeholder="Adresa Sidro servera (npr. https://sidro.tvojadomena.ba)"
+            placeholder="https://sidro.biztools.ba"
             value={syncUrlInput}
             onChange={(e) => setSyncUrlInput(e.target.value)}
           />
