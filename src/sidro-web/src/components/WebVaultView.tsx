@@ -254,14 +254,29 @@ export function WebVaultView() {
             <label className="field-label" htmlFor="web-vault-pwd">
               Lozinka za otvaranje Sefa (ista kao na laptopu)
             </label>
-            <input
-              id="web-vault-pwd"
-              type="password"
-              className="input-control"
-              value={masterPwd}
-              onChange={(e) => setMasterPwd(e.target.value)}
-              autoFocus
-            />
+            <div style={{ display: 'flex', gap: 6 }}>
+              <input
+                id="web-vault-pwd"
+                type={revealSecret ? 'text' : 'password'}
+                className="input-control"
+                value={masterPwd}
+                onChange={(e) => setMasterPwd(e.target.value)}
+                autoCapitalize="none"
+                autoCorrect="off"
+                autoComplete="current-password"
+                spellCheck={false}
+                autoFocus
+              />
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setRevealSecret((v) => !v)}
+                aria-label="Prikaži ili sakrij lozinku"
+                title={revealSecret ? 'Sakrij' : 'Prikaži'}
+              >
+                {revealSecret ? <EyeOff size={15} /> : <Eye size={15} />}
+              </button>
+            </div>
           </div>
 
           {unlockError && <div style={{ color: 'var(--danger)', fontSize: 12.5, marginBottom: 10 }}>{unlockError}</div>}

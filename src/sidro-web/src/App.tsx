@@ -595,6 +595,10 @@ export function App() {
                   className="input-control"
                   value={accountPasswordInput}
                   onChange={(e) => setAccountPasswordInput(e.target.value)}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  autoComplete="current-password"
+                  spellCheck={false}
                   autoFocus
                 />
               </div>

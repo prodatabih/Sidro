@@ -219,14 +219,27 @@ public sealed class ServerAccountService
             return false;
         }
 
-        var actual = VaultCrypto.DeriveKek(password, salt, new VaultKdfParams(m, t, p));
+        var kdfParams = new VaultKdfParams(m, t, p);
+        var actual = VaultCrypto.DeriveKek(password, salt, kdfParams);
         try
         {
-            return actual.Length == expected.Length && CryptographicOperations.FixedTimeEquals(actual, expected);
+            if (actual.Length == expected.Length && CryptographicOperations.FixedTimeEquals(actual, expected))
+                return true;
         }
         finally
         {
             CryptographicOperations.ZeroMemory(actual);
+        }
+
+        // Backwards compatibility for server_password_hash generated before UTF-8 KDF normalization
+        var legacy = VaultCrypto.DeriveKekLegacyUtf16Le(password, salt, kdfParams);
+        try
+        {
+            return legacy.Length == expected.Length && CryptographicOperations.FixedTimeEquals(legacy, expected);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(legacy);
         }
     }
 
