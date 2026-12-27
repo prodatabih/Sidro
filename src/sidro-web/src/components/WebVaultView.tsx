@@ -75,10 +75,16 @@ export function WebVaultView() {
       .finally(() => setLoadingMeta(false));
   }, []);
 
-  // Auto-lock 60 seconds after mobile PWA / tab goes to background (spec line 431)
+  const unlockedRef = useRef(false);
+  useEffect(() => {
+    unlockedRef.current = unlocked;
+  }, [unlocked]);
+
+  // Auto-lock 60 seconds after mobile PWA / tab goes to background (spec line 431).
+  // Runs once on mount/unmount only — MUST NOT depend on [unlocked], otherwise unlocking triggers cleanup!
   useEffect(() => {
     const onVisibility = () => {
-      if (document.hidden && unlocked) {
+      if (document.hidden && unlockedRef.current) {
         if (bgLockTimerRef.current) window.clearTimeout(bgLockTimerRef.current);
         bgLockTimerRef.current = window.setTimeout(() => {
           lockNow('Sef je automatski zaključan nakon 60 sekundi u pozadini.');
@@ -93,9 +99,12 @@ export function WebVaultView() {
       document.removeEventListener('visibilitychange', onVisibility);
       if (bgLockTimerRef.current) window.clearTimeout(bgLockTimerRef.current);
       if (clipTimerRef.current) window.clearTimeout(clipTimerRef.current);
-      lockNow();
+      if (vkRef.current) {
+        vkRef.current.fill(0);
+        vkRef.current = null;
+      }
     };
-  }, [unlocked]);
+  }, []);
 
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -252,7 +261,7 @@ export function WebVaultView() {
             <div>
               <h2 style={{ margin: 0, fontSize: 18 }}>Sidro Sef (Web / Mobitel)</h2>
               <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                Izolovani ekran · AES-256-GCM + Argon2id · v3.3
+                Izolovani ekran · AES-256-GCM + Argon2id · v3.4
               </div>
             </div>
           </div>
