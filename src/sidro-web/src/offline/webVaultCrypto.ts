@@ -119,9 +119,25 @@ export async function unwrapKeyWeb(wrappingKeyBytes: Uint8Array, wrappedBase64: 
   return new Uint8Array(plainBuf);
 }
 
+export class WrongVaultPasswordError extends Error {
+  constructor(message = 'Pogrešna lozinka Sefa.') {
+    super(message);
+    this.name = 'WrongVaultPasswordError';
+  }
+}
+
+function isAesDecryptAuthError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const name = 'name' in err ? String((err as { name?: unknown }).name) : '';
+  return name === 'OperationError';
+}
+
 /**
  * Unwraps the Vault Key (VK) using standard UTF-8 Argon2id first, transparently falling back
- * to UTF-16LE for vaults created on older .NET NSec desktop builds.
+ * to UTF-16LE (for vaults created on older .NET NSec desktop builds) and NFC Unicode form
+ * (for mobile keyboards that emit NFD-decomposed diacritics).
+ * Throws WrongVaultPasswordError only on AES-GCM authentication mismatch; surfaces WASM/WebCrypto
+ * runtime errors directly so mobile diagnostics are never masked.
  */
 export async function unwrapVaultKeyWithPasswordWeb(
   masterPassword: string,
@@ -129,19 +145,37 @@ export async function unwrapVaultKeyWithPasswordWeb(
   wrappedBase64: string,
   params: WebVaultKdfParams
 ): Promise<Uint8Array> {
-  const kekUtf8 = await deriveKekWeb(masterPassword, saltBase64, params);
-  try {
-    return await unwrapKeyWeb(kekUtf8, wrappedBase64, WRAP_VK_PASSWORD_AAD);
-  } catch {
-    const kekLegacy = await deriveKekWebUtf16Le(masterPassword, saltBase64, params);
-    try {
-      return await unwrapKeyWeb(kekLegacy, wrappedBase64, WRAP_VK_PASSWORD_AAD);
-    } finally {
-      kekLegacy.fill(0);
-    }
-  } finally {
-    kekUtf8.fill(0);
+  if (!globalThis.crypto?.subtle) {
+    throw new Error('Browser ne podržava WebCrypto SubtleCrypto (potreban je HTTPS).');
   }
+
+  const variants: string[] = [masterPassword];
+  const nfc = masterPassword.normalize('NFC');
+  if (nfc !== masterPassword) variants.push(nfc);
+
+  for (const candidate of variants) {
+    for (const derive of [deriveKekWeb, deriveKekWebUtf16Le]) {
+      let kek: Uint8Array;
+      try {
+        kek = await derive(candidate, saltBase64, params);
+      } catch (err) {
+        const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+        throw new Error(`Argon2id/WASM greška (${msg})`);
+      }
+
+      try {
+        return await unwrapKeyWeb(kek, wrappedBase64, WRAP_VK_PASSWORD_AAD);
+      } catch (err) {
+        if (!isAesDecryptAuthError(err)) {
+          throw err;
+        }
+      } finally {
+        kek.fill(0);
+      }
+    }
+  }
+
+  throw new WrongVaultPasswordError();
 }
 
 /**

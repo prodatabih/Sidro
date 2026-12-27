@@ -7,6 +7,7 @@ import {
   encryptVaultItemWeb,
   generateWebPassword,
   unwrapVaultKeyWithPasswordWeb,
+  WrongVaultPasswordError,
   type WebVaultKdfParams,
   type WebVaultPayload,
 } from '../offline/webVaultCrypto';
@@ -118,9 +119,15 @@ export function WebVaultView() {
       setEntries(dec);
       setUnlocked(true);
       setMasterPwd('');
+      setRevealSecret(false);
       setStatusMsg('Sef otključan u WebCrypto memoriji.');
-    } catch {
-      setUnlockError('Pogrešna lozinka Sefa. Provjeri unos (ista lozinka kao za otvaranje Sefa na laptopu).');
+    } catch (err) {
+      if (err instanceof WrongVaultPasswordError) {
+        setUnlockError('Pogrešna lozinka Sefa. Provjeri velika/mala slova i razmake klikom na ikonu oka.');
+      } else {
+        const detail = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+        setUnlockError(`Greška pri otključavanju: ${detail}`);
+      }
     } finally {
       setUnlocking(false);
     }
@@ -245,7 +252,7 @@ export function WebVaultView() {
             <div>
               <h2 style={{ margin: 0, fontSize: 18 }}>Sidro Sef (Web / Mobitel)</h2>
               <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                Izolovani ekran · AES-256-GCM + Argon2id
+                Izolovani ekran · AES-256-GCM + Argon2id · v3.3
               </div>
             </div>
           </div>
@@ -277,6 +284,11 @@ export function WebVaultView() {
                 {revealSecret ? <EyeOff size={15} /> : <Eye size={15} />}
               </button>
             </div>
+            {masterPwd.length > 0 && masterPwd !== masterPwd.trim() && (
+              <div style={{ color: '#b45309', fontSize: 12, marginTop: 6 }}>
+                Pažnja: tastatura je dodala razmak na početku ili kraju lozinke.
+              </div>
+            )}
           </div>
 
           {unlockError && <div style={{ color: 'var(--danger)', fontSize: 12.5, marginBottom: 10 }}>{unlockError}</div>}
@@ -284,6 +296,25 @@ export function WebVaultView() {
 
           <button type="submit" className="btn btn-primary" style={{ width: '100%' }} disabled={unlocking}>
             {unlocking ? 'Otključavanje (Argon2id)…' : 'Otključaj Sef'}
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-sm"
+            style={{ width: '100%', marginTop: 8 }}
+            onClick={async () => {
+              if ('serviceWorker' in navigator) {
+                const regs = await navigator.serviceWorker.getRegistrations().catch(() => []);
+                await Promise.all(regs.map((r) => r.unregister())).catch(() => {});
+              }
+              if ('caches' in window) {
+                const keys = await caches.keys().catch(() => []);
+                await Promise.all(keys.map((k) => caches.delete(k))).catch(() => {});
+              }
+              window.location.reload();
+            }}
+          >
+            <RefreshCw size={13} /> Osvježi verziju (očisti keš)
           </button>
         </form>
       </div>

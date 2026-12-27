@@ -1,4 +1,4 @@
-const CACHE_NAME = 'sidro-pwa-v3.2';
+const CACHE_NAME = 'sidro-pwa-v3.3';
 const SHELL_URLS = ['/', '/index.html', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png'];
 
 self.addEventListener('install', (event) => {
@@ -22,6 +22,7 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+  if (url.hostname.toLowerCase().startsWith('sef.')) return;
 
   // Never cache API or MCP calls in Service Worker (Dexie IndexedDB handles offline data cleanly)
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/mcp')) {

@@ -194,7 +194,25 @@ public static class SidroApiHost
         {
             var fileProvider = new PhysicalFileProvider(webRoot);
             app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = fileProvider });
-            app.UseStaticFiles(new StaticFileOptions { FileProvider = fileProvider });
+            app.UseStaticFiles(new StaticFileOptions
+            {
+                FileProvider = fileProvider,
+                OnPrepareResponse = ctx =>
+                {
+                    var name = ctx.File.Name;
+                    if (name.Equals("index.html", StringComparison.OrdinalIgnoreCase) ||
+                        name.Equals("sw.js", StringComparison.OrdinalIgnoreCase) ||
+                        name.Equals("manifest.webmanifest", StringComparison.OrdinalIgnoreCase))
+                    {
+                        ctx.Context.Response.Headers.CacheControl = "no-cache, no-store, must-revalidate";
+                        ctx.Context.Response.Headers.Pragma = "no-cache";
+                    }
+                    else if (ctx.Context.Request.Path.StartsWithSegments("/assets"))
+                    {
+                        ctx.Context.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
+                    }
+                }
+            });
 
             var indexPath = Path.Combine(webRoot, "index.html");
             if (File.Exists(indexPath))
@@ -206,6 +224,8 @@ public static class SidroApiHost
                         await SidroSecurityMiddleware.WriteErrorAsync(ctx, StatusCodes.Status404NotFound, "not_found", "Ruta nije pronađena.");
                         return;
                     }
+                    ctx.Response.Headers.CacheControl = "no-cache, no-store, must-revalidate";
+                    ctx.Response.Headers.Pragma = "no-cache";
                     ctx.Response.ContentType = "text/html; charset=utf-8";
                     await ctx.Response.SendFileAsync(indexPath);
                 });
