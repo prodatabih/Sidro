@@ -42,6 +42,20 @@ function utf8Bytes(str: string): Uint8Array {
   return new TextEncoder().encode(str);
 }
 
+/**
+ * Encodes a JS string as UTF-16LE bytes (exact match to .NET NSec's string overload)
+ * so existing desktop vaults unlock seamlessly in the browser.
+ */
+export function utf16leBytes(str: string): Uint8Array {
+  const out = new Uint8Array(str.length * 2);
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    out[i * 2] = code & 0xff;
+    out[i * 2 + 1] = code >>> 8;
+  }
+  return out;
+}
+
 export async function deriveKekWeb(
   masterPassword: string,
   saltBase64: string,
@@ -49,7 +63,24 @@ export async function deriveKekWeb(
 ): Promise<Uint8Array> {
   const salt = base64ToBytes(saltBase64);
   return argon2id({
-    password: masterPassword,
+    password: utf8Bytes(masterPassword),
+    salt,
+    parallelism: Math.max(1, params.p || 1),
+    iterations: Math.max(1, params.t || 3),
+    memorySize: Math.max(8, params.m || 65536),
+    hashLength: 32,
+    outputType: 'binary',
+  });
+}
+
+export async function deriveKekWebUtf16Le(
+  masterPassword: string,
+  saltBase64: string,
+  params: WebVaultKdfParams
+): Promise<Uint8Array> {
+  const salt = base64ToBytes(saltBase64);
+  return argon2id({
+    password: utf16leBytes(masterPassword),
     salt,
     parallelism: Math.max(1, params.p || 1),
     iterations: Math.max(1, params.t || 3),
@@ -86,6 +117,31 @@ export async function unwrapKeyWeb(wrappingKeyBytes: Uint8Array, wrappedBase64: 
     toArrayBuffer(cipherAndTag)
   );
   return new Uint8Array(plainBuf);
+}
+
+/**
+ * Unwraps the Vault Key (VK) using standard UTF-8 Argon2id first, transparently falling back
+ * to UTF-16LE for vaults created on older .NET NSec desktop builds.
+ */
+export async function unwrapVaultKeyWithPasswordWeb(
+  masterPassword: string,
+  saltBase64: string,
+  wrappedBase64: string,
+  params: WebVaultKdfParams
+): Promise<Uint8Array> {
+  const kekUtf8 = await deriveKekWeb(masterPassword, saltBase64, params);
+  try {
+    return await unwrapKeyWeb(kekUtf8, wrappedBase64, WRAP_VK_PASSWORD_AAD);
+  } catch {
+    const kekLegacy = await deriveKekWebUtf16Le(masterPassword, saltBase64, params);
+    try {
+      return await unwrapKeyWeb(kekLegacy, wrappedBase64, WRAP_VK_PASSWORD_AAD);
+    } finally {
+      kekLegacy.fill(0);
+    }
+  } finally {
+    kekUtf8.fill(0);
+  }
 }
 
 /**

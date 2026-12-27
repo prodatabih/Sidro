@@ -245,6 +245,94 @@ public class VaultTests
     }
 
     [Fact]
+    public async Task AC11_Argon2idKdfMatchesHashWasmForUtf8AndLegacyUtf16Le()
+    {
+        const string password = "TajnaSefLozinka!Čćžšđ2026";
+        var salt = VaultCrypto.GenerateRandomBytes(VaultCrypto.SaltSizeBytes);
+        var kdfParams = new VaultKdfParams(M: 8192, T: 2, P: 1);
+
+        var netUtf8Hex = Convert.ToHexString(VaultCrypto.DeriveKek(password, salt, kdfParams)).ToLowerInvariant();
+        var netUtf16Hex = Convert.ToHexString(VaultCrypto.DeriveKekLegacyUtf16Le(password, salt, kdfParams)).ToLowerInvariant();
+
+        // Also confirm UnwrapKeyWithPassword handles BOTH UTF-8 and legacy UTF-16LE wrapped VK
+        var vk = VaultCrypto.GenerateRandomBytes(32);
+        var wrappedUtf8 = VaultCrypto.WrapKey(VaultCrypto.DeriveKek(password, salt, kdfParams), vk, VaultCrypto.WrapVkPasswordAad);
+        var wrappedLegacy = VaultCrypto.WrapKey(VaultCrypto.DeriveKekLegacyUtf16Le(password, salt, kdfParams), vk, VaultCrypto.WrapVkPasswordAad);
+
+        Assert.Equal(vk, VaultCrypto.UnwrapKeyWithPassword(password, salt, wrappedUtf8, kdfParams));
+        Assert.Equal(vk, VaultCrypto.UnwrapKeyWithPassword(password, salt, wrappedLegacy, kdfParams));
+
+        var hashWasmPath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "sidro-web", "node_modules", "hash-wasm"));
+        if (!Directory.Exists(hashWasmPath))
+            return;
+
+        var nodeScript = """
+            const { argon2id } = require(process.argv[1]);
+            const input = JSON.parse(process.argv[2]);
+            const salt = Buffer.from(input.saltB64, 'base64');
+            function utf16leBytes(str) {
+              const out = new Uint8Array(str.length * 2);
+              for (let i = 0; i < str.length; i++) {
+                const c = str.charCodeAt(i);
+                out[i * 2] = c & 0xff;
+                out[i * 2 + 1] = c >>> 8;
+              }
+              return out;
+            }
+            (async () => {
+              const utf8Hex = await argon2id({
+                password: new TextEncoder().encode(input.password),
+                salt,
+                parallelism: input.p,
+                iterations: input.t,
+                memorySize: input.m,
+                hashLength: 32,
+                outputType: 'hex'
+              });
+              const utf16Hex = await argon2id({
+                password: utf16leBytes(input.password),
+                salt,
+                parallelism: input.p,
+                iterations: input.t,
+                memorySize: input.m,
+                hashLength: 32,
+                outputType: 'hex'
+              });
+              console.log(JSON.stringify({ utf8Hex, utf16Hex }));
+            })().catch(e => { console.error(e); process.exit(1); });
+            """;
+
+        var psi = new ProcessStartInfo("node")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false
+        };
+        psi.ArgumentList.Add("-e");
+        psi.ArgumentList.Add(nodeScript);
+        psi.ArgumentList.Add(hashWasmPath);
+        psi.ArgumentList.Add(JsonSerializer.Serialize(new
+        {
+            password,
+            saltB64 = Convert.ToBase64String(salt),
+            m = kdfParams.M,
+            t = kdfParams.T,
+            p = kdfParams.P
+        }));
+
+        using var proc = Process.Start(psi)!;
+        var stdout = await proc.StandardOutput.ReadToEndAsync();
+        var stderr = await proc.StandardError.ReadToEndAsync();
+        await proc.WaitForExitAsync();
+
+        Assert.True(proc.ExitCode == 0, $"hash-wasm KDF check failed: {stderr}");
+        var doc = JsonSerializer.Deserialize<JsonElement>(stdout);
+        Assert.Equal(netUtf8Hex, doc.GetProperty("utf8Hex").GetString());
+        Assert.Equal(netUtf16Hex, doc.GetProperty("utf16Hex").GetString());
+    }
+
+    [Fact]
     public async Task AC12_UnlockWith500EntriesCompletesUnder2Seconds()
     {
         var (dir, store, session) = CreateTempVault();

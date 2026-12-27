@@ -129,13 +129,11 @@ public sealed class VaultSession : IDisposable
 
         var salt = Convert.FromBase64String(meta.Salt);
         var kdfParams = VaultCrypto.ParseKdfParams(meta.KdfParamsJson);
-        byte[]? kek = null;
         byte[]? vk = null;
 
         try
         {
-            kek = VaultCrypto.DeriveKek(masterPassword, salt, kdfParams);
-            vk = VaultCrypto.UnwrapKey(kek, meta.WrappedVkPassword, VaultCrypto.WrapVkPasswordAad);
+            vk = VaultCrypto.UnwrapKeyWithPassword(masterPassword, salt, meta.WrappedVkPassword, kdfParams);
 
             var cipherItems = await _store.GetItemsAsync(includeDeleted: false, ct);
             var decrypted = new List<VaultEntry>(cipherItems.Count);
@@ -159,7 +157,6 @@ public sealed class VaultSession : IDisposable
         }
         finally
         {
-            if (kek != null) CryptographicOperations.ZeroMemory(kek);
             if (vk != null) CryptographicOperations.ZeroMemory(vk);
         }
     }
@@ -190,14 +187,12 @@ public sealed class VaultSession : IDisposable
 
         var oldSalt = Convert.FromBase64String(meta.Salt);
         var kdfParams = VaultCrypto.ParseKdfParams(meta.KdfParamsJson);
-        byte[]? oldKek = null;
         byte[]? vk = null;
         byte[]? newKek = null;
 
         try
         {
-            oldKek = VaultCrypto.DeriveKek(currentPassword, oldSalt, kdfParams);
-            vk = VaultCrypto.UnwrapKey(oldKek, meta.WrappedVkPassword, VaultCrypto.WrapVkPasswordAad);
+            vk = VaultCrypto.UnwrapKeyWithPassword(currentPassword, oldSalt, meta.WrappedVkPassword, kdfParams);
 
             var newSalt = VaultCrypto.GenerateRandomBytes(VaultCrypto.SaltSizeBytes);
             newKek = VaultCrypto.DeriveKek(newPassword, newSalt, kdfParams);
@@ -213,7 +208,6 @@ public sealed class VaultSession : IDisposable
         }
         finally
         {
-            if (oldKek != null) CryptographicOperations.ZeroMemory(oldKek);
             if (vk != null) CryptographicOperations.ZeroMemory(vk);
             if (newKek != null) CryptographicOperations.ZeroMemory(newKek);
         }
@@ -289,7 +283,6 @@ public sealed class VaultSession : IDisposable
 
         var oldSalt = Convert.FromBase64String(meta.Salt);
         var kdfParams = VaultCrypto.ParseKdfParams(meta.KdfParamsJson);
-        byte[]? oldKek = null;
         byte[]? oldVk = null;
         byte[]? newVk = null;
         byte[]? newRk = null;
@@ -297,8 +290,7 @@ public sealed class VaultSession : IDisposable
 
         try
         {
-            oldKek = VaultCrypto.DeriveKek(masterPassword, oldSalt, kdfParams);
-            oldVk = VaultCrypto.UnwrapKey(oldKek, meta.WrappedVkPassword, VaultCrypto.WrapVkPasswordAad);
+            oldVk = VaultCrypto.UnwrapKeyWithPassword(masterPassword, oldSalt, meta.WrappedVkPassword, kdfParams);
 
             var existingCipherItems = await _store.GetItemsAsync(includeDeleted: false, ct);
             var newVersion = meta.KeyVersion + 1;
@@ -358,7 +350,6 @@ public sealed class VaultSession : IDisposable
         }
         finally
         {
-            if (oldKek != null) CryptographicOperations.ZeroMemory(oldKek);
             if (oldVk != null) CryptographicOperations.ZeroMemory(oldVk);
             if (newVk != null) CryptographicOperations.ZeroMemory(newVk);
             if (newRk != null) CryptographicOperations.ZeroMemory(newRk);
@@ -497,13 +488,11 @@ public sealed class VaultSession : IDisposable
 
         var salt = Convert.FromBase64String(package.Meta.Salt);
         var kdfParams = VaultCrypto.ParseKdfParams(package.Meta.KdfParamsJson);
-        byte[]? kek = null;
         byte[]? vk = null;
 
         try
         {
-            kek = VaultCrypto.DeriveKek(masterPassword, salt, kdfParams);
-            vk = VaultCrypto.UnwrapKey(kek, package.Meta.WrappedVkPassword, VaultCrypto.WrapVkPasswordAad);
+            vk = VaultCrypto.UnwrapKeyWithPassword(masterPassword, salt, package.Meta.WrappedVkPassword, kdfParams);
 
             var decrypted = new List<VaultEntry>(package.Items.Count);
             foreach (var rec in package.Items.Where(i => !i.IsDeleted))
@@ -527,7 +516,6 @@ public sealed class VaultSession : IDisposable
         }
         finally
         {
-            if (kek != null) CryptographicOperations.ZeroMemory(kek);
             if (vk != null) CryptographicOperations.ZeroMemory(vk);
         }
     }
@@ -542,13 +530,11 @@ public sealed class VaultSession : IDisposable
 
         var salt = Convert.FromBase64String(meta.Salt);
         var kdfParams = VaultCrypto.ParseKdfParams(meta.KdfParamsJson);
-        byte[]? kek = null;
         byte[]? vk = null;
 
         try
         {
-            kek = VaultCrypto.DeriveKek(confirmMasterPassword, salt, kdfParams);
-            vk = VaultCrypto.UnwrapKey(kek, meta.WrappedVkPassword, VaultCrypto.WrapVkPasswordAad);
+            vk = VaultCrypto.UnwrapKeyWithPassword(confirmMasterPassword, salt, meta.WrappedVkPassword, kdfParams);
 
             var cipherItems = await _store.GetItemsAsync(includeDeleted: false, ct);
             var sb = new StringBuilder();
@@ -570,7 +556,6 @@ public sealed class VaultSession : IDisposable
         }
         finally
         {
-            if (kek != null) CryptographicOperations.ZeroMemory(kek);
             if (vk != null) CryptographicOperations.ZeroMemory(vk);
         }
     }

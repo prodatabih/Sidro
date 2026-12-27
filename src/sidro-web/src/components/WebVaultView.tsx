@@ -4,11 +4,9 @@ import { api } from '../api';
 import { foldOfflineText } from '../offline/sidroDb';
 import {
   decryptVaultItemWeb,
-  deriveKekWeb,
   encryptVaultItemWeb,
   generateWebPassword,
-  unwrapKeyWeb,
-  WRAP_VK_PASSWORD_AAD,
+  unwrapVaultKeyWithPasswordWeb,
   type WebVaultKdfParams,
   type WebVaultPayload,
 } from '../offline/webVaultCrypto';
@@ -105,9 +103,7 @@ export function WebVaultView() {
     setUnlockError(null);
     try {
       const kdfParams = JSON.parse(meta.kdfParamsJson) as WebVaultKdfParams;
-      const kek = await deriveKekWeb(masterPwd, meta.salt, kdfParams);
-      const vk = await unwrapKeyWeb(kek, meta.wrappedVkPassword, WRAP_VK_PASSWORD_AAD);
-      kek.fill(0);
+      const vk = await unwrapVaultKeyWithPasswordWeb(masterPwd, meta.salt, meta.wrappedVkPassword, kdfParams);
 
       const cipherItems = await api.listVaultItems();
       const dec: DecryptedEntry[] = [];
@@ -124,7 +120,7 @@ export function WebVaultView() {
       setMasterPwd('');
       setStatusMsg('Sef otključan u WebCrypto memoriji.');
     } catch {
-      setUnlockError('Pogrešna master lozinka.');
+      setUnlockError('Pogrešna lozinka Sefa. Provjeri unos (ista lozinka kao za otvaranje Sefa na laptopu).');
     } finally {
       setUnlocking(false);
     }
@@ -255,7 +251,9 @@ export function WebVaultView() {
           </div>
 
           <div className="field-group" style={{ marginBottom: 12 }}>
-            <label className="field-label" htmlFor="web-vault-pwd">Master lozinka Sefa</label>
+            <label className="field-label" htmlFor="web-vault-pwd">
+              Lozinka za otvaranje Sefa (ista kao na laptopu)
+            </label>
             <input
               id="web-vault-pwd"
               type="password"

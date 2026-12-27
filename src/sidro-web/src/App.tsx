@@ -586,7 +586,9 @@ export function App() {
           {isRemoteHost ? (
             <form onSubmit={handleAccountLogin}>
               <div className="field-group" style={{ marginBottom: 12 }}>
-                <label className="field-label" htmlFor="acct-pwd-input">Lozinka naloga</label>
+                <label className="field-label" htmlFor="acct-pwd-input">
+                  {isVaultOrigin ? 'Lozinka Sidro naloga (ista kao za sidro.biztools.ba)' : 'Lozinka naloga'}
+                </label>
                 <input
                   id="acct-pwd-input"
                   type="password"

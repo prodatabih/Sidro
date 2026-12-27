@@ -35,8 +35,9 @@ public static class VaultCrypto
     }
 
     /// <summary>
-    /// Derives a 32-byte Key Encryption Key (KEK) from master password and salt using Argon2id.
+    /// Derives a 32-byte Key Encryption Key (KEK) from master password (UTF-8) and salt using Argon2id.
     /// VaultKdfParams.M is specified in KiB (65536 = 64 MiB).
+    /// Matches standard RFC 9106 / WebCrypto hash-wasm UTF-8 Argon2id byte-for-byte.
     /// </summary>
     public static byte[] DeriveKek(string masterPassword, byte[] salt, VaultKdfParams? kdfParams = null)
     {
@@ -45,6 +46,70 @@ public static class VaultCrypto
         if (salt is null || salt.Length != SaltSizeBytes)
             throw new ArgumentException($"Salt mora imati tačno {SaltSizeBytes} bajtova.", nameof(salt));
 
+        var algorithm = CreateArgon2id(kdfParams);
+        var passwordUtf8 = Encoding.UTF8.GetBytes(masterPassword);
+        try
+        {
+            return algorithm.DeriveBytes(passwordUtf8, salt, KeySizeBytes);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(passwordUtf8);
+        }
+    }
+
+    /// <summary>
+    /// Legacy KDF helper matching NSec.Cryptography's string overload (UTF-16LE bytes).
+    /// Kept strictly for backwards-compatible unlocking of existing desktop vaults.
+    /// </summary>
+    public static byte[] DeriveKekLegacyUtf16Le(string masterPassword, byte[] salt, VaultKdfParams? kdfParams = null)
+    {
+        if (string.IsNullOrEmpty(masterPassword))
+            throw new ArgumentException("Master lozinka ne može biti prazna.", nameof(masterPassword));
+        if (salt is null || salt.Length != SaltSizeBytes)
+            throw new ArgumentException($"Salt mora imati tačno {SaltSizeBytes} bajtova.", nameof(salt));
+
+        var algorithm = CreateArgon2id(kdfParams);
+        return algorithm.DeriveBytes(masterPassword, salt, KeySizeBytes);
+    }
+
+    /// <summary>
+    /// Unwraps VK using the master password, trying standard UTF-8 first and transparently
+    /// falling back to legacy UTF-16LE for vaults created before UTF-8 normalization.
+    /// </summary>
+    public static byte[] UnwrapKeyWithPassword(
+        string masterPassword,
+        byte[] salt,
+        string wrappedBase64,
+        VaultKdfParams? kdfParams = null)
+    {
+        byte[]? kekUtf8 = null;
+        try
+        {
+            kekUtf8 = DeriveKek(masterPassword, salt, kdfParams);
+            return UnwrapKey(kekUtf8, wrappedBase64, WrapVkPasswordAad);
+        }
+        catch (CryptographicException)
+        {
+            byte[]? kekLegacy = null;
+            try
+            {
+                kekLegacy = DeriveKekLegacyUtf16Le(masterPassword, salt, kdfParams);
+                return UnwrapKey(kekLegacy, wrappedBase64, WrapVkPasswordAad);
+            }
+            finally
+            {
+                if (kekLegacy != null) CryptographicOperations.ZeroMemory(kekLegacy);
+            }
+        }
+        finally
+        {
+            if (kekUtf8 != null) CryptographicOperations.ZeroMemory(kekUtf8);
+        }
+    }
+
+    private static PasswordBasedKeyDerivationAlgorithm CreateArgon2id(VaultKdfParams? kdfParams)
+    {
         var p = kdfParams ?? new VaultKdfParams();
         // NSec Argon2Parameters.MemorySize is in KiB (65536 KiB = 64 MiB).
         var parameters = new Argon2Parameters
@@ -54,8 +119,7 @@ public static class VaultCrypto
             NumberOfPasses = Math.Max(1, p.T)
         };
 
-        var algorithm = PasswordBasedKeyDerivationAlgorithm.Argon2id(parameters);
-        return algorithm.DeriveBytes(masterPassword, salt, KeySizeBytes);
+        return PasswordBasedKeyDerivationAlgorithm.Argon2id(parameters);
     }
 
     public static VaultKdfParams ParseKdfParams(string json)
