@@ -141,11 +141,11 @@ export const api = {
   restoreItem: (id: string) =>
     request<ItemDetail>(`/api/items/${encodeURIComponent(id)}/restore`, { method: 'POST' }),
 
-  ingestFile: (file: File, isPrivate: boolean) => {
+  ingestFile: (file: File, isPrivate: boolean, sourceApp = 'web') => {
     const fd = new FormData();
     fd.append('file', file, file.name);
     fd.append('private', isPrivate ? 'true' : 'false');
-    fd.append('sourceApp', 'web');
+    fd.append('sourceApp', sourceApp);
     return request<IngestFileResponse>('/api/ingest/file', {
       method: 'POST',
       body: fd,

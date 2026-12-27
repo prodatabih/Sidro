@@ -33,6 +33,7 @@ import {
   searchOfflineItems,
   syncPwaWithServer,
 } from './offline/sidroDb';
+import { takePendingShares } from './offline/shareQueue';
 import { parseQuickCapture } from './quickCaptureParser';
 import type { Category, ItemDetail as ItemDetailType, ItemListEntry, Status, SyncStatus, SystemStatus } from './types';
 
@@ -437,6 +438,141 @@ export function App() {
     },
     [loadItems, loadReferenceData, showToast, view.kind]
   );
+
+  const shareProcessingRef = useRef(false);
+
+  // Android Web Share Target ("Podijeli -> Sidro") consumer
+  useEffect(() => {
+    if (authState !== 'ok' || isVaultOrigin || shareProcessingRef.current) return;
+
+    const url = new URL(window.location.href);
+    const shareId = url.searchParams.get('share');
+    const shareTitle = url.searchParams.get('share_title')?.trim() || '';
+    const shareText = url.searchParams.get('share_text')?.trim() || '';
+    const shareUrl = url.searchParams.get('share_url')?.trim() || '';
+    const shareRetry = url.searchParams.get('share_retry');
+    const shareError = url.searchParams.get('share_error');
+
+    const hasUrlShareParams = Boolean(shareId || shareTitle || shareText || shareUrl || shareRetry || shareError);
+
+    const run = async () => {
+      shareProcessingRef.current = true;
+      try {
+        if (hasUrlShareParams) {
+          for (const k of ['share', 'share_title', 'share_text', 'share_url', 'share_retry', 'share_error']) {
+            url.searchParams.delete(k);
+          }
+          window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+        }
+
+        if (shareError) {
+          showToast('Dijeljenje u Sidro nije uspjelo. Pokušaj ponovo.');
+          return;
+        }
+        if (shareRetry) {
+          showToast('Sidro je sada spreman za „Podijeli → Sidro” — ponovi dijeljenje.');
+          return;
+        }
+
+        const queued = await takePendingShares(shareId);
+        if (shareTitle || shareText || shareUrl) {
+          queued.push({
+            id: 'url-share',
+            title: shareTitle,
+            text: shareText,
+            url: shareUrl,
+            files: [],
+            createdAt: new Date().toISOString(),
+          });
+        }
+
+        if (queued.length === 0) return;
+
+        let lastItemId: string | null = null;
+        let importedCount = 0;
+
+        for (const payload of queued) {
+          const textParts: string[] = [];
+          if (payload.text) textParts.push(payload.text);
+          if (payload.url && !payload.text.includes(payload.url)) {
+            textParts.push(payload.url);
+          }
+          const combinedBody = textParts.join('\n\n').trim();
+
+          if (payload.files.length > 0) {
+            if (!navigator.onLine) {
+              showToast('Za uvoz PDF/mail fajlova potrebna je internet veza.');
+              continue;
+            }
+            for (const qf of payload.files) {
+              try {
+                const file = new File([qf.blob], qf.name || 'prilog.pdf', {
+                  type: qf.type || 'application/octet-stream',
+                });
+                const res = await api.ingestFile(file, false, 'android-share');
+                lastItemId = res.item.id;
+                importedCount++;
+                // If Android also passed shared note/text alongside a standalone PDF, preserve it on the item
+                if (!res.duplicate && res.item.sourceType === 'pdf' && combinedBody && !res.item.body) {
+                  await api.updateItem(res.item.id, { body: combinedBody }).catch(() => {});
+                }
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : `Greška za ${qf.name}`);
+              }
+            }
+          } else if (payload.title || combinedBody) {
+            const firstLine = payload.text
+              .split(/\r?\n/)
+              .map((l) => l.trim())
+              .find((l) => l.length > 0);
+            const rawTitle = payload.title || firstLine || payload.url || 'Podijeljeno sa mobitela';
+            const cleanTitle = rawTitle.length > 160 ? rawTitle.slice(0, 157) + '…' : rawTitle;
+            const bodyToSave = combinedBody === cleanTitle ? '' : combinedBody;
+
+            if (!navigator.onLine) {
+              const defaultStatusId = statuses.find((s) => s.isDefault)?.id ?? statuses[0]?.id ?? '';
+              const saved = await createOfflineCapture({
+                title: cleanTitle,
+                body: bodyToSave,
+                statusId: defaultStatusId,
+                priority: 2,
+                dueOn: null,
+                dueTime: null,
+                isPrivate: false,
+                categoryIds: [],
+              });
+              lastItemId = saved.id;
+              importedCount++;
+              setOfflinePendingCount(await countPendingOfflineChanges());
+            } else {
+              const res = await api.createItem({ title: cleanTitle, body: bodyToSave });
+              if ('id' in res) {
+                lastItemId = res.id;
+                importedCount++;
+              }
+            }
+          }
+        }
+
+        if (importedCount > 0) {
+          if (lastItemId) setSelectedId(lastItemId);
+          setView({ kind: 'inbox' });
+          await Promise.all([loadItems(), loadReferenceData()]);
+          showToast(
+            importedCount === 1
+              ? 'Podijeljeno prebačeno u Sidro.'
+              : `Prebačeno ${importedCount} stavki u Sidro.`
+          );
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Dijeljenje u Sidro nije uspjelo.');
+      } finally {
+        shareProcessingRef.current = false;
+      }
+    };
+
+    void run();
+  }, [authState, isVaultOrigin, loadItems, loadReferenceData, showToast, statuses]);
 
   // Global drag-and-drop for .eml, .msg, .pdf
   useEffect(() => {

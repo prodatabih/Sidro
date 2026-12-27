@@ -151,6 +151,7 @@ export async function ensureOfflineDeviceId(): Promise<OfflineSyncMeta> {
 
 export async function createOfflineCapture(input: {
   title: string;
+  body?: string;
   statusId: string;
   priority: number;
   dueOn: string | null;
@@ -165,7 +166,7 @@ export async function createOfflineCapture(input: {
     id,
     parentId: null,
     title: input.title,
-    body: '',
+    body: input.body ?? '',
     sourceType: 'manual',
     sourceApp: 'pwa-offline',
     sourceRef: null,

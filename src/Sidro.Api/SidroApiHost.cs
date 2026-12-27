@@ -217,6 +217,14 @@ public static class SidroApiHost
             var indexPath = Path.Combine(webRoot, "index.html");
             if (File.Exists(indexPath))
             {
+                // Safety net if Android Web Share Target POST hits backend before Service Worker activates
+                app.MapPost("/share-target", (HttpContext ctx) =>
+                {
+                    ctx.Response.Headers.Location = "/?share_retry=1";
+                    ctx.Response.StatusCode = StatusCodes.Status303SeeOther;
+                    return Task.CompletedTask;
+                });
+
                 app.MapFallback(async ctx =>
                 {
                     if (ctx.Request.Path.StartsWithSegments("/api") || ctx.Request.Path.StartsWithSegments("/mcp"))
