@@ -250,4 +250,94 @@ public class SyncTests
         var mismatch = await server.Client.GetAsync("/api/sync/pull?since=0&schemaVersion=999");
         Assert.Equal(HttpStatusCode.Conflict, mismatch.StatusCode);
     }
+
+    [Fact]
+    public async Task WebServerMutations_ClosingTaskOnWebAndCreatingSubtaskOnLaptopBothSync()
+    {
+        await using var server = await SidroTestHost.CreateAsync();
+        await using var laptop = await SidroTestHost.CreateAsync();
+
+        var token = await PairDeviceAsync(server, "Laptop");
+
+        // 1. Laptop creates two tasks and syncs them to server
+        var t1Res = await laptop.Client.PostAsJsonAsync("/api/items", new { title = "Plati struju" });
+        var t1 = (await t1Res.Content.ReadFromJsonAsync<ItemDetailDto>(JsonOpts))!;
+
+        var t2Res = await laptop.Client.PostAsJsonAsync("/api/items", new { title = "Pripremi izvještaj" });
+        var t2 = (await t2Res.Content.ReadFromJsonAsync<ItemDetailDto>(JsonOpts))!;
+
+        await SyncDeviceAsync(laptop, server, token);
+
+        // 2. Directly on the Web server: user marks t1 as Završeno and creates a brand-new web task
+        var closeRes = await server.Client.PatchAsJsonAsync($"/api/items/{t1.Id}", new { statusId = SidroIds.StatusDone });
+        Assert.Equal(HttpStatusCode.OK, closeRes.StatusCode);
+
+        var webNewRes = await server.Client.PostAsJsonAsync("/api/items", new { title = "Dodano sa mobitela" });
+        Assert.Equal(HttpStatusCode.Created, webNewRes.StatusCode);
+        var webNew = (await webNewRes.Content.ReadFromJsonAsync<ItemDetailDto>(JsonOpts))!;
+
+        // 3. Meanwhile on the laptop: user adds a subtask under t2
+        var subRes = await laptop.Client.PostAsJsonAsync("/api/items", new { title = "Provjeri tabelu", parentId = t2.Id });
+        Assert.Equal(HttpStatusCode.Created, subRes.StatusCode);
+        var sub = (await subRes.Content.ReadFromJsonAsync<ItemDetailDto>(JsonOpts))!;
+
+        // 4. Laptop syncs -> must push subtask AND pull closed t1 + newly created web task!
+        var summary = await SyncDeviceAsync(laptop, server, token);
+        Assert.True(summary.PushedAccepted >= 1);
+        Assert.True(summary.PulledApplied >= 2);
+
+        // Verify t1 is closed on laptop
+        var t1Laptop = (await laptop.Client.GetFromJsonAsync<ItemDetailDto>($"/api/items/{t1.Id}", JsonOpts))!;
+        Assert.Equal(SidroIds.StatusDone, t1Laptop.StatusId);
+        Assert.True(t1Laptop.IsClosed);
+
+        // Verify web-created item arrived on laptop and is searchable via FTS5
+        var webNewLaptop = (await laptop.Client.GetFromJsonAsync<ItemDetailDto>($"/api/items/{webNew.Id}", JsonOpts))!;
+        Assert.Equal("Dodano sa mobitela", webNewLaptop.Title);
+        var fts = await laptop.Client.GetFromJsonAsync<PagedResult<ItemListEntryDto>>("/api/items?q=mobitela", JsonOpts);
+        Assert.Equal(1, fts!.TotalCount);
+
+        // Verify laptop subtask arrived on server
+        var t2Server = (await server.Client.GetFromJsonAsync<ItemDetailDto>($"/api/items/{t2.Id}", JsonOpts))!;
+        Assert.Contains(t2Server.Subtasks, s => s.Id == sub.Id && s.Title == "Provjeri tabelu");
+    }
+
+    [Fact]
+    public async Task WebServerMutation_DetectsConflictWithOlderOfflineLaptopEdit()
+    {
+        await using var server = await SidroTestHost.CreateAsync();
+        await using var laptop = await SidroTestHost.CreateAsync();
+
+        var token = await PairDeviceAsync(server, "Laptop");
+
+        var createRes = await laptop.Client.PostAsJsonAsync("/api/items", new { title = "Ugovor" });
+        var shared = (await createRes.Content.ReadFromJsonAsync<ItemDetailDto>(JsonOpts))!;
+        await SyncDeviceAsync(laptop, server, token);
+
+        // Laptop edits offline with an OLDER timestamp
+        using (var scope = laptop.App.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<SidroDbContext>();
+            var row = await db.Items.FirstAsync(x => x.Id == shared.Id);
+            row.Title = "Ugovor (starija izmjena sa laptopa)";
+            row.UpdatedAt = DateTimeOffset.UtcNow.AddSeconds(-30).ToString("O");
+            row.Dirty = true;
+            await db.SaveChangesAsync();
+        }
+
+        // Web closes the same item directly on the server with a NEWER timestamp
+        var closeRes = await server.Client.PatchAsJsonAsync($"/api/items/{shared.Id}", new { statusId = SidroIds.StatusDone });
+        Assert.Equal(HttpStatusCode.OK, closeRes.StatusCode);
+
+        // Laptop syncs: server promotes web edit first -> laptop's stale edit is superseded (not silently overwriting web!)
+        var summary = await SyncDeviceAsync(laptop, server, token);
+        Assert.Equal(1, summary.PushedSuperseded);
+
+        var laptopAfter = (await laptop.Client.GetFromJsonAsync<ItemDetailDto>($"/api/items/{shared.Id}", JsonOpts))!;
+        Assert.Equal(SidroIds.StatusDone, laptopAfter.StatusId);
+        Assert.True(laptopAfter.IsClosed);
+
+        var conflicts = (await server.Client.GetFromJsonAsync<List<ConflictDto>>("/api/sync/conflicts", JsonOpts))!;
+        Assert.Contains(conflicts, c => c.RowId == shared.Id);
+    }
 }

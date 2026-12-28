@@ -865,6 +865,7 @@ public static class ApiEndpoints
             if (string.IsNullOrWhiteSpace(meta.CreatedAt)) meta.CreatedAt = now;
             meta.UpdatedAt = now;
             if (string.IsNullOrWhiteSpace(meta.UpdatedBy)) meta.UpdatedBy = "api";
+            meta.Dirty = true;
 
             var saved = await vault.SaveMetaAsync(meta, rejectDifferentExisting: true, ct);
             if (!saved)

@@ -25,6 +25,8 @@ public sealed class SyncServerService
         PropertyNameCaseInsensitive = true
     };
 
+    private static readonly SemaphoreSlim ServerSyncGate = new(1, 1);
+
     private readonly SidroDbContext _db;
     private readonly ItemRepository _items;
     private readonly VaultStore _vault;
@@ -41,81 +43,93 @@ public sealed class SyncServerService
         if (request.SchemaVersion != SidroDatabaseInitializer.CurrentSchemaVersion)
             throw new SchemaMismatchException(request.SchemaVersion, SidroDatabaseInitializer.CurrentSchemaVersion);
 
-        var rows = request.Rows.Take(MaxBatchSize).ToList();
-        var serverNow = DateTimeOffset.UtcNow;
-        var serverNowIso = serverNow.ToString("O");
-        var results = new List<SyncPushAck>(rows.Count);
-        var ftsItemsToUpdate = new HashSet<string>(StringComparer.Ordinal);
-
-        await using var tx = await _db.Database.BeginTransactionAsync(ct);
-        await _db.Database.ExecuteSqlRawAsync("PRAGMA defer_foreign_keys = ON;", ct);
-
-        foreach (var env in rows)
+        await ServerSyncGate.WaitAsync(ct);
+        try
         {
-            var clampedUpdatedAt = ClampTimestampToServerNow(env.UpdatedAt, serverNow);
-            var effectiveDevice = string.IsNullOrWhiteSpace(env.UpdatedBy)
-                ? (authenticatedDeviceId ?? request.DeviceId)
-                : env.UpdatedBy;
+            // Promote any direct server-side REST/Web/OCR/Vault mutations to monotonic server_seq first
+            // so conflict detection (existing.ServerSeq == env.BaseSeq) and pull ordering are exact.
+            await PromoteDirtyRowsIfNeededAsync(ct);
 
-            if (env.Table is SyncTables.VaultMeta or SyncTables.VaultItems)
+            var rows = request.Rows.Take(MaxBatchSize).ToList();
+            var serverNow = DateTimeOffset.UtcNow;
+            var serverNowIso = serverNow.ToString("O");
+            var results = new List<SyncPushAck>(rows.Count);
+            var ftsItemsToUpdate = new HashSet<string>(StringComparer.Ordinal);
+
+            await using var tx = await _db.Database.BeginTransactionAsync(ct);
+            await _db.Database.ExecuteSqlRawAsync("PRAGMA defer_foreign_keys = ON;", ct);
+
+            foreach (var env in rows)
             {
-                var vaultAck = await ProcessVaultPushRowAsync(env, clampedUpdatedAt, effectiveDevice, serverNowIso, ct);
-                results.Add(vaultAck);
-                continue;
+                var clampedUpdatedAt = ClampTimestampToServerNow(env.UpdatedAt, serverNow);
+                var effectiveDevice = string.IsNullOrWhiteSpace(env.UpdatedBy)
+                    ? (authenticatedDeviceId ?? request.DeviceId)
+                    : env.UpdatedBy;
+
+                if (env.Table is SyncTables.VaultMeta or SyncTables.VaultItems)
+                {
+                    var vaultAck = await ProcessVaultPushRowAsync(env, clampedUpdatedAt, effectiveDevice, serverNowIso, ct);
+                    results.Add(vaultAck);
+                    continue;
+                }
+
+                var ack = env.Table switch
+                {
+                    SyncTables.Statuses => await MergeEntityAsync(
+                        env, clampedUpdatedAt, effectiveDevice, serverNowIso,
+                        () => _db.Statuses.FirstOrDefaultAsync(x => x.Id == env.RowId, ct),
+                        e => _db.Statuses.Add(e),
+                        ct),
+                    SyncTables.Categories => await MergeEntityAsync(
+                        env, clampedUpdatedAt, effectiveDevice, serverNowIso,
+                        () => _db.Categories.FirstOrDefaultAsync(x => x.Id == env.RowId, ct),
+                        e => _db.Categories.Add(e),
+                        ct),
+                    SyncTables.Items => await MergeEntityAsync(
+                        env, clampedUpdatedAt, effectiveDevice, serverNowIso,
+                        () => _db.Items.FirstOrDefaultAsync(x => x.Id == env.RowId, ct),
+                        e => _db.Items.Add(e),
+                        ct,
+                        onApplied: e => ftsItemsToUpdate.Add(e.Id)),
+                    SyncTables.ItemCategories => await MergeItemCategoryAsync(env, clampedUpdatedAt, effectiveDevice, serverNowIso, ct),
+                    SyncTables.Attachments => await MergeEntityAsync(
+                        env, clampedUpdatedAt, effectiveDevice, serverNowIso,
+                        () => _db.Attachments.FirstOrDefaultAsync(x => x.Id == env.RowId, ct),
+                        e => _db.Attachments.Add(e),
+                        ct,
+                        onApplied: e => ftsItemsToUpdate.Add(e.ItemId)),
+                    SyncTables.AiProposals => await MergeEntityAsync(
+                        env, clampedUpdatedAt, effectiveDevice, serverNowIso,
+                        () => _db.AiProposals.FirstOrDefaultAsync(x => x.Id == env.RowId, ct),
+                        e => _db.AiProposals.Add(e),
+                        ct),
+                    SyncTables.PrivacyRules => await MergeEntityAsync(
+                        env, clampedUpdatedAt, effectiveDevice, serverNowIso,
+                        () => _db.PrivacyRules.FirstOrDefaultAsync(x => x.Id == env.RowId, ct),
+                        e => _db.PrivacyRules.Add(e),
+                        ct),
+                    _ => throw new ArgumentException($"Nepoznata sync tabela: {env.Table}")
+                };
+
+                results.Add(ack);
             }
 
-            var ack = env.Table switch
+            await _db.SaveChangesAsync(ct);
+
+            foreach (var itemId in ftsItemsToUpdate)
             {
-                SyncTables.Statuses => await MergeEntityAsync(
-                    env, clampedUpdatedAt, effectiveDevice, serverNowIso,
-                    () => _db.Statuses.FirstOrDefaultAsync(x => x.Id == env.RowId, ct),
-                    e => _db.Statuses.Add(e),
-                    ct),
-                SyncTables.Categories => await MergeEntityAsync(
-                    env, clampedUpdatedAt, effectiveDevice, serverNowIso,
-                    () => _db.Categories.FirstOrDefaultAsync(x => x.Id == env.RowId, ct),
-                    e => _db.Categories.Add(e),
-                    ct),
-                SyncTables.Items => await MergeEntityAsync(
-                    env, clampedUpdatedAt, effectiveDevice, serverNowIso,
-                    () => _db.Items.FirstOrDefaultAsync(x => x.Id == env.RowId, ct),
-                    e => _db.Items.Add(e),
-                    ct,
-                    onApplied: e => ftsItemsToUpdate.Add(e.Id)),
-                SyncTables.ItemCategories => await MergeItemCategoryAsync(env, clampedUpdatedAt, effectiveDevice, serverNowIso, ct),
-                SyncTables.Attachments => await MergeEntityAsync(
-                    env, clampedUpdatedAt, effectiveDevice, serverNowIso,
-                    () => _db.Attachments.FirstOrDefaultAsync(x => x.Id == env.RowId, ct),
-                    e => _db.Attachments.Add(e),
-                    ct,
-                    onApplied: e => ftsItemsToUpdate.Add(e.ItemId)),
-                SyncTables.AiProposals => await MergeEntityAsync(
-                    env, clampedUpdatedAt, effectiveDevice, serverNowIso,
-                    () => _db.AiProposals.FirstOrDefaultAsync(x => x.Id == env.RowId, ct),
-                    e => _db.AiProposals.Add(e),
-                    ct),
-                SyncTables.PrivacyRules => await MergeEntityAsync(
-                    env, clampedUpdatedAt, effectiveDevice, serverNowIso,
-                    () => _db.PrivacyRules.FirstOrDefaultAsync(x => x.Id == env.RowId, ct),
-                    e => _db.PrivacyRules.Add(e),
-                    ct),
-                _ => throw new ArgumentException($"Nepoznata sync tabela: {env.Table}")
-            };
+                await _items.UpsertFtsRowAsync(itemId, ct);
+            }
 
-            results.Add(ack);
+            var currentSeq = await GetCurrentSeqAsync(ct);
+            await tx.CommitAsync(ct);
+
+            return new SyncPushResponse(SidroDatabaseInitializer.CurrentSchemaVersion, currentSeq, results);
         }
-
-        await _db.SaveChangesAsync(ct);
-
-        foreach (var itemId in ftsItemsToUpdate)
+        finally
         {
-            await _items.UpsertFtsRowAsync(itemId, ct);
+            ServerSyncGate.Release();
         }
-
-        var currentSeq = await GetCurrentSeqAsync(ct);
-        await tx.CommitAsync(ct);
-
-        return new SyncPushResponse(SidroDatabaseInitializer.CurrentSchemaVersion, currentSeq, results);
     }
 
     public async Task<SyncPullResponse> PullAsync(
@@ -128,68 +142,178 @@ public sealed class SyncServerService
         if (schemaVersion != SidroDatabaseInitializer.CurrentSchemaVersion)
             throw new SchemaMismatchException(schemaVersion, SidroDatabaseInitializer.CurrentSchemaVersion);
 
-        limit = Math.Clamp(limit, 1, MaxBatchSize);
-        var collected = new List<SyncRowEnvelope>();
-
-        // 1. Collect from all 7 main tables
-        foreach (var s in await _db.Statuses.AsNoTracking().Where(x => x.ServerSeq != null && x.ServerSeq > since).ToListAsync(ct))
-            collected.Add(Wrap(SyncTables.Statuses, s.Id, s));
-
-        foreach (var c in await _db.Categories.AsNoTracking().Where(x => x.ServerSeq != null && x.ServerSeq > since).ToListAsync(ct))
-            collected.Add(Wrap(SyncTables.Categories, c.Id, c));
-
-        foreach (var i in await _db.Items.AsNoTracking().Where(x => x.ServerSeq != null && x.ServerSeq > since).ToListAsync(ct))
-            collected.Add(Wrap(SyncTables.Items, i.Id, i));
-
-        foreach (var ic in await _db.ItemCategories.AsNoTracking().Where(x => x.ServerSeq != null && x.ServerSeq > since).ToListAsync(ct))
-            collected.Add(Wrap(SyncTables.ItemCategories, $"{ic.ItemId}|{ic.CategoryId}", ic));
-
-        foreach (var a in await _db.Attachments.AsNoTracking().Where(x => x.ServerSeq != null && x.ServerSeq > since).ToListAsync(ct))
-            collected.Add(Wrap(SyncTables.Attachments, a.Id, a));
-
-        foreach (var p in await _db.AiProposals.AsNoTracking().Where(x => x.ServerSeq != null && x.ServerSeq > since).ToListAsync(ct))
-            collected.Add(Wrap(SyncTables.AiProposals, p.Id, p));
-
-        foreach (var r in await _db.PrivacyRules.AsNoTracking().Where(x => x.ServerSeq != null && x.ServerSeq > since).ToListAsync(ct))
-            collected.Add(Wrap(SyncTables.PrivacyRules, r.Id, r));
-
-        // 2. Collect encrypted vault rows from sidro-vault.db (ciphertext only!)
-        var vMeta = await _vault.GetMetaAsync(ct);
-        if (vMeta?.ServerSeq != null && vMeta.ServerSeq > since)
+        await ServerSyncGate.WaitAsync(ct);
+        try
         {
-            collected.Add(new SyncRowEnvelope(
-                SyncTables.VaultMeta, "vault", vMeta.ServerSeq, vMeta.ServerSeq,
-                vMeta.UpdatedAt, vMeta.UpdatedBy, vMeta.IsDeleted,
-                JsonSerializer.SerializeToElement(vMeta, JsonOpts)));
-        }
+            // Ensure mutations made directly on the server (Web UI, Android Share Target, OCR, Web Sef)
+            // receive monotonic server_seq values so syncing devices pull them reliably.
+            await PromoteDirtyRowsIfNeededAsync(ct);
 
-        var vItems = await _vault.GetItemsAsync(includeDeleted: true, ct);
-        foreach (var vi in vItems.Where(x => x.ServerSeq != null && x.ServerSeq > since))
-        {
-            collected.Add(new SyncRowEnvelope(
-                SyncTables.VaultItems, vi.Id, vi.ServerSeq, vi.ServerSeq,
-                vi.UpdatedAt, vi.UpdatedBy, vi.IsDeleted,
-                JsonSerializer.SerializeToElement(vi, JsonOpts)));
-        }
+            limit = Math.Clamp(limit, 1, MaxBatchSize);
+            var collected = new List<SyncRowEnvelope>();
 
-        collected.Sort((a, b) => (a.ServerSeq ?? 0).CompareTo(b.ServerSeq ?? 0));
+            // 1. Collect from all 7 main tables
+            foreach (var s in await _db.Statuses.AsNoTracking().Where(x => x.ServerSeq != null && x.ServerSeq > since).ToListAsync(ct))
+                collected.Add(Wrap(SyncTables.Statuses, s.Id, s));
 
-        var hasMore = collected.Count > limit;
-        var page = hasMore ? collected.Take(limit).ToList() : collected;
-        var nextSince = page.Count > 0 ? page[^1].ServerSeq ?? since : since;
+            foreach (var c in await _db.Categories.AsNoTracking().Where(x => x.ServerSeq != null && x.ServerSeq > since).ToListAsync(ct))
+                collected.Add(Wrap(SyncTables.Categories, c.Id, c));
 
-        if (!string.IsNullOrWhiteSpace(authenticatedDeviceId))
-        {
-            var dev = await _db.Devices.FirstOrDefaultAsync(d => d.Id == authenticatedDeviceId, ct);
-            if (dev != null && nextSince > dev.LastPullSeq)
+            foreach (var i in await _db.Items.AsNoTracking().Where(x => x.ServerSeq != null && x.ServerSeq > since).ToListAsync(ct))
+                collected.Add(Wrap(SyncTables.Items, i.Id, i));
+
+            foreach (var ic in await _db.ItemCategories.AsNoTracking().Where(x => x.ServerSeq != null && x.ServerSeq > since).ToListAsync(ct))
+                collected.Add(Wrap(SyncTables.ItemCategories, $"{ic.ItemId}|{ic.CategoryId}", ic));
+
+            foreach (var a in await _db.Attachments.AsNoTracking().Where(x => x.ServerSeq != null && x.ServerSeq > since).ToListAsync(ct))
+                collected.Add(Wrap(SyncTables.Attachments, a.Id, a));
+
+            foreach (var p in await _db.AiProposals.AsNoTracking().Where(x => x.ServerSeq != null && x.ServerSeq > since).ToListAsync(ct))
+                collected.Add(Wrap(SyncTables.AiProposals, p.Id, p));
+
+            foreach (var r in await _db.PrivacyRules.AsNoTracking().Where(x => x.ServerSeq != null && x.ServerSeq > since).ToListAsync(ct))
+                collected.Add(Wrap(SyncTables.PrivacyRules, r.Id, r));
+
+            // 2. Collect encrypted vault rows from sidro-vault.db (ciphertext only!)
+            var vMeta = await _vault.GetMetaAsync(ct);
+            if (vMeta?.ServerSeq != null && vMeta.ServerSeq > since)
             {
-                dev.LastPullSeq = nextSince;
-                dev.LastSeenAt = SidroTime.UtcNow();
-                await _db.SaveChangesAsync(ct);
+                collected.Add(new SyncRowEnvelope(
+                    SyncTables.VaultMeta, "vault", vMeta.ServerSeq, vMeta.ServerSeq,
+                    vMeta.UpdatedAt, vMeta.UpdatedBy, vMeta.IsDeleted,
+                    JsonSerializer.SerializeToElement(vMeta, JsonOpts)));
+            }
+
+            var vItems = await _vault.GetItemsAsync(includeDeleted: true, ct);
+            foreach (var vi in vItems.Where(x => x.ServerSeq != null && x.ServerSeq > since))
+            {
+                collected.Add(new SyncRowEnvelope(
+                    SyncTables.VaultItems, vi.Id, vi.ServerSeq, vi.ServerSeq,
+                    vi.UpdatedAt, vi.UpdatedBy, vi.IsDeleted,
+                    JsonSerializer.SerializeToElement(vi, JsonOpts)));
+            }
+
+            collected.Sort((a, b) => (a.ServerSeq ?? 0).CompareTo(b.ServerSeq ?? 0));
+
+            var hasMore = collected.Count > limit;
+            var page = hasMore ? collected.Take(limit).ToList() : collected;
+            var nextSince = page.Count > 0 ? page[^1].ServerSeq ?? since : since;
+
+            if (!string.IsNullOrWhiteSpace(authenticatedDeviceId))
+            {
+                var dev = await _db.Devices.FirstOrDefaultAsync(d => d.Id == authenticatedDeviceId, ct);
+                if (dev != null && nextSince > dev.LastPullSeq)
+                {
+                    dev.LastPullSeq = nextSince;
+                    dev.LastSeenAt = SidroTime.UtcNow();
+                    await _db.SaveChangesAsync(ct);
+                }
+            }
+
+            return new SyncPullResponse(SidroDatabaseInitializer.CurrentSchemaVersion, nextSince, hasMore, page);
+        }
+        finally
+        {
+            ServerSyncGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Assigns fresh monotonic server_seq numbers to rows written directly on the server
+    /// (via Web UI REST endpoints, Share Target, OCR, AI proposals, or Web Sef) and clears their dirty flag.
+    /// Must be called while holding <see cref="ServerSyncGate"/>.
+    /// </summary>
+    private async Task PromoteDirtyRowsIfNeededAsync(CancellationToken ct)
+    {
+        var hasMainDirty =
+            await _db.Statuses.AsNoTracking().AnyAsync(x => x.Dirty, ct) ||
+            await _db.Categories.AsNoTracking().AnyAsync(x => x.Dirty, ct) ||
+            await _db.Items.AsNoTracking().AnyAsync(x => x.Dirty, ct) ||
+            await _db.ItemCategories.AsNoTracking().AnyAsync(x => x.Dirty, ct) ||
+            await _db.Attachments.AsNoTracking().AnyAsync(x => x.Dirty, ct) ||
+            await _db.AiProposals.AsNoTracking().AnyAsync(x => x.Dirty, ct) ||
+            await _db.PrivacyRules.AsNoTracking().AnyAsync(x => x.Dirty, ct);
+
+        var vaultMeta = await _vault.GetMetaAsync(ct);
+        var dirtyVaultMeta = vaultMeta?.Dirty == true ? vaultMeta : null;
+        var vaultItems = await _vault.GetItemsAsync(includeDeleted: true, ct);
+        var dirtyVaultItems = vaultItems
+            .Where(x => x.Dirty)
+            .OrderBy(x => x.UpdatedAt, StringComparer.Ordinal)
+            .ToList();
+
+        if (!hasMainDirty && dirtyVaultMeta == null && dirtyVaultItems.Count == 0)
+            return;
+
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+
+        if (hasMainDirty)
+        {
+            foreach (var row in await _db.Statuses.Where(x => x.Dirty).OrderBy(x => x.UpdatedAt).ToListAsync(ct))
+            {
+                row.ServerSeq = await AllocateNextSeqAsync(ct);
+                row.Dirty = false;
+            }
+
+            foreach (var row in await _db.Categories.Where(x => x.Dirty)
+                .OrderBy(x => x.ParentId == null ? 0 : 1)
+                .ThenBy(x => x.UpdatedAt)
+                .ToListAsync(ct))
+            {
+                row.ServerSeq = await AllocateNextSeqAsync(ct);
+                row.Dirty = false;
+            }
+
+            foreach (var row in await _db.Items.Where(x => x.Dirty)
+                .OrderBy(x => x.ParentId == null ? 0 : 1)
+                .ThenBy(x => x.UpdatedAt)
+                .ToListAsync(ct))
+            {
+                row.ServerSeq = await AllocateNextSeqAsync(ct);
+                row.Dirty = false;
+            }
+
+            foreach (var row in await _db.ItemCategories.Where(x => x.Dirty).OrderBy(x => x.UpdatedAt).ToListAsync(ct))
+            {
+                row.ServerSeq = await AllocateNextSeqAsync(ct);
+                row.Dirty = false;
+            }
+
+            foreach (var row in await _db.Attachments.Where(x => x.Dirty).OrderBy(x => x.UpdatedAt).ToListAsync(ct))
+            {
+                row.ServerSeq = await AllocateNextSeqAsync(ct);
+                row.Dirty = false;
+            }
+
+            foreach (var row in await _db.AiProposals.Where(x => x.Dirty).OrderBy(x => x.UpdatedAt).ToListAsync(ct))
+            {
+                row.ServerSeq = await AllocateNextSeqAsync(ct);
+                row.Dirty = false;
+            }
+
+            foreach (var row in await _db.PrivacyRules.Where(x => x.Dirty).OrderBy(x => x.UpdatedAt).ToListAsync(ct))
+            {
+                row.ServerSeq = await AllocateNextSeqAsync(ct);
+                row.Dirty = false;
             }
         }
 
-        return new SyncPullResponse(SidroDatabaseInitializer.CurrentSchemaVersion, nextSince, hasMore, page);
+        if (dirtyVaultMeta != null)
+        {
+            dirtyVaultMeta.ServerSeq = await AllocateNextSeqAsync(ct);
+            dirtyVaultMeta.Dirty = false;
+            await _vault.SaveMetaAsync(dirtyVaultMeta, rejectDifferentExisting: false, ct);
+        }
+
+        foreach (var vi in dirtyVaultItems)
+        {
+            vi.ServerSeq = await AllocateNextSeqAsync(ct);
+            vi.Dirty = false;
+            await _vault.UpsertItemAsync(vi, ct);
+        }
+
+        await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
     }
 
     public async Task<IReadOnlyList<ConflictDto>> ListConflictsAsync(CancellationToken ct = default)
@@ -209,17 +333,20 @@ public sealed class SyncServerService
     /// </summary>
     public async Task<ConflictDto?> RestoreConflictAsync(string conflictId, CancellationToken ct = default)
     {
-        var conflict = await _db.ConflictLogs.FirstOrDefaultAsync(c => c.Id == conflictId, ct);
-        if (conflict == null) return null;
+        await ServerSyncGate.WaitAsync(ct);
+        try
+        {
+            var conflict = await _db.ConflictLogs.FirstOrDefaultAsync(c => c.Id == conflictId, ct);
+            if (conflict == null) return null;
 
-        var now = SidroTime.UtcNow();
-        var loserEl = JsonSerializer.Deserialize<JsonElement>(conflict.LoserJson);
+            var now = SidroTime.UtcNow();
+            var loserEl = JsonSerializer.Deserialize<JsonElement>(conflict.LoserJson);
 
-        await using var tx = await _db.Database.BeginTransactionAsync(ct);
-        await _db.Database.ExecuteSqlRawAsync("PRAGMA defer_foreign_keys = ON;", ct);
+            await using var tx = await _db.Database.BeginTransactionAsync(ct);
+            await _db.Database.ExecuteSqlRawAsync("PRAGMA defer_foreign_keys = ON;", ct);
 
-        var seq = await AllocateNextSeqAsync(ct);
-        string? ftsItemId = null;
+            var seq = await AllocateNextSeqAsync(ct);
+            string? ftsItemId = null;
 
         switch (conflict.TableName)
         {
@@ -294,19 +421,24 @@ public sealed class SyncServerService
                 throw new NotSupportedException($"Vraćanje konflikta za tabelu '{conflict.TableName}' nije podržano.");
         }
 
-        conflict.RestoredAt = now;
-        await _db.SaveChangesAsync(ct);
+            conflict.RestoredAt = now;
+            await _db.SaveChangesAsync(ct);
 
-        if (ftsItemId != null)
-        {
-            await _items.UpsertFtsRowAsync(ftsItemId, ct);
+            if (ftsItemId != null)
+            {
+                await _items.UpsertFtsRowAsync(ftsItemId, ct);
+            }
+
+            await tx.CommitAsync(ct);
+
+            return new ConflictDto(
+                conflict.Id, conflict.TableName, conflict.RowId, conflict.WinnerDevice, conflict.LoserDevice,
+                conflict.WinnerJson, conflict.LoserJson, conflict.CreatedAt, conflict.RestoredAt);
         }
-
-        await tx.CommitAsync(ct);
-
-        return new ConflictDto(
-            conflict.Id, conflict.TableName, conflict.RowId, conflict.WinnerDevice, conflict.LoserDevice,
-            conflict.WinnerJson, conflict.LoserJson, conflict.CreatedAt, conflict.RestoredAt);
+        finally
+        {
+            ServerSyncGate.Release();
+        }
     }
 
     private async Task<SyncPushAck> MergeEntityAsync<T>(
